@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, DragEvent } from 'react'
 import { convertSubtitles, type ConversionDirection, type ConversionSuccess } from './lib/converter'
 import { formatBytes, readSubtitleFile, type EncodingChoice } from './lib/fileEncoding'
+import { outputFileName, outputMimeType } from './lib/download'
 import { sampleSrt, sampleVtt } from './lib/sample'
 import { LegalPage, legalPageFromHash, type LegalPageKey } from './legalPages'
 
@@ -18,12 +19,6 @@ const encodingOptions: Array<{ value: EncodingChoice; label: string }> = [
   { value: 'utf-16be', label: 'UTF-16 BE' },
   { value: 'windows-1252', label: 'Windows-1252' },
 ]
-
-function outputName(sourceName: string | undefined, direction: ConversionDirection) {
-  const extension = direction === 'srt-to-vtt' ? 'vtt' : 'srt'
-  if (!sourceName) return `converted.${extension}`
-  return sourceName.replace(/\.(srt|vtt)$/i, '').replace(/\.[^.]+$/, '') + `.${extension}`
-}
 
 function cueLineCount(result: ConversionSuccess | null) {
   if (!result) return '0'
@@ -142,8 +137,10 @@ export default function App() {
         setInput(decoded.text)
         setSourceMeta({ name: sourceFile.name, size: decoded.byteLength, encoding: decoded.encoding })
       })
-      .catch(() => {
-        if (!cancelled) setError('That file could not be decoded. Try selecting its encoding manually.')
+      .catch((readError) => {
+        if (!cancelled) {
+          setError(readError instanceof Error ? readError.message : 'That file could not be decoded. Try selecting its encoding manually.')
+        }
       })
     return () => {
       cancelled = true
@@ -154,6 +151,8 @@ export default function App() {
     const file = files?.[0]
     if (!file) return
     setSourceFile(file)
+    setSourceMeta(null)
+    setError(null)
   }
 
   function handleDrop(event: DragEvent<HTMLLabelElement>) {
@@ -190,13 +189,13 @@ export default function App() {
 
   function downloadOutput() {
     if (!result) return
-    const blob = new Blob([result.output], { type: 'text/vtt;charset=utf-8' })
+    const blob = new Blob([result.output], { type: outputMimeType(direction) })
     const url = URL.createObjectURL(blob)
     const anchor = document.createElement('a')
     anchor.href = url
-    anchor.download = outputName(sourceMeta?.name, direction)
+    anchor.download = outputFileName(sourceMeta?.name, direction)
     anchor.click()
-    URL.revokeObjectURL(url)
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
   const warningCount = (result?.warnings.length ?? 0) + (result?.droppedFeatures.length ?? 0)

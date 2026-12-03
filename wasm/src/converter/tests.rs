@@ -1,0 +1,466 @@
+use std::collections::HashSet;
+
+use super::model::{ConversionSuccess, MAX_INPUT_BYTES};
+use super::timestamps::parse_timestamp;
+use super::{convert, convert_vtt_to_srt};
+
+fn convert_ok(input: &str) -> ConversionSuccess {
+    let result = convert(input).expect("fixture should convert");
+    assert_valid_vtt_shape(&result.output);
+    result
+}
+
+fn convert_vtt_ok(input: &str) -> ConversionSuccess {
+    convert_vtt_to_srt(input).expect("vtt fixture should convert")
+}
+
+fn assert_valid_vtt_shape(output: &str) {
+    let body = output
+        .strip_prefix("WEBVTT\n\n")
+        .expect("output has a WebVTT header");
+    let mut previous_start = 0_u64;
+    let mut identifiers = HashSet::new();
+
+    for raw_block in body.split("\n\n").filter(|block| !block.trim().is_empty()) {
+        let lines: Vec<&str> = raw_block.lines().collect();
+        let timing_index = lines
+            .iter()
+            .position(|line| line.contains("-->"))
+            .expect("each output block has a timing line");
+        assert!(
+            timing_index <= 1,
+            "output blocks have at most one identifier line"
+        );
+
+        if timing_index == 1 {
+            assert!(
+                identifiers.insert(lines[0].to_string()),
+                "duplicate cue identifier"
+            );
+        }
+
+        let timing_parts: Vec<&str> = lines[timing_index].split_whitespace().collect();
+        assert_eq!(
+            timing_parts.len(),
+            3,
+            "output timing lines carry no settings"
+        );
+        let start = parse_timestamp(timing_parts[0]).expect("valid output start");
+        let end = parse_timestamp(timing_parts[2]).expect("valid output end");
+        assert!(end > start, "output cue end is after its start");
+        assert!(
+            start >= previous_start,
+            "output cues are ordered by start time"
+        );
+        previous_start = start;
+
+        for payload_line in &lines[timing_index + 1..] {
+            assert!(
+                !payload_line.contains("-->"),
+                "payload contains a raw cue arrow"
+            );
+        }
+    }
+}
+
+#[test]
+fn converts_two_basic_srt_cues() {
+    let result = convert_ok(
+        "1\n00:00:01,000 --> 00:00:03,500\nHello\n\n2\n00:00:04,000 --> 00:00:06,250\nWorld\n",
+    );
+    assert_eq!(result.cue_count, 2);
+    assert_eq!(result.skipped_blocks, 0);
+    assert_eq!(
+        result.output,
+        "WEBVTT\n\n1\n00:00:01.000 --> 00:00:03.500\nHello\n\n2\n00:00:04.000 --> 00:00:06.250\nWorld\n\n"
+    );
+    assert!(result.warnings.is_empty());
+}
+
+#[test]
+fn accepts_bom_crlf_and_missing_cue_numbers() {
+    let result = convert_ok("\u{feff}00:00:01,000 --> 00:00:02,000\r\nOne\r\n\r\n00:00:03,000 --> 00:00:04,000\r\nTwo\r\n");
+    assert_eq!(result.cue_count, 2);
+    assert!(result.output.contains("00:00:01.000 --> 00:00:02.000\nOne"));
+}
+
+#[test]
+fn parses_short_fractional_seconds_correctly() {
+    assert_eq!(parse_timestamp("00:00:01,5"), Some(1_500));
+    assert_eq!(parse_timestamp("00:00:01,05"), Some(1_050));
+    assert_eq!(parse_timestamp("00:00:01,005"), Some(1_005));
+}
+
+#[test]
+fn skips_malformed_blocks_but_converts_valid_cues() {
+    let result = convert_ok("not a cue\n\n1\n00:00:01,000 --> 00:00:02,000\nValid\n");
+    assert_eq!(result.cue_count, 1);
+    assert_eq!(result.skipped_blocks, 1);
+    assert!(result
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("no timing line")));
+}
+
+#[test]
+fn counts_each_kind_of_skipped_block() {
+    let result = convert_ok(
+        "stray\n\n1\n00:00:0x,000 --> 00:00:02,000\nBad time\n\n2\n00:00:02,000 --> 00:00:01,000\nReverse\n\n3\n00:00:01,000 --> 00:00:02,000\n\n4\n00:00:03,000 --> 00:00:04,000\nValid\n",
+    );
+    assert_eq!(result.cue_count, 1);
+    assert_eq!(result.skipped_blocks, 4);
+}
+
+#[test]
+fn rejects_reverse_or_zero_duration_cues() {
+    let error = convert("1\n00:00:02,000 --> 00:00:01,000\nBroken\n").unwrap_err();
+    assert!(error.contains("No valid SRT cues"));
+}
+
+#[test]
+fn preserves_supported_simple_formatting() {
+    let result = convert_ok("1\n00:00:01,000 --> 00:00:02,000\n<i>Hello</i> <b>world</b>\n");
+    assert!(result.output.contains("<i>Hello</i> <b>world</b>"));
+}
+
+#[test]
+fn strips_unsupported_font_tags_and_reports_feature_loss() {
+    let result = convert_ok("1\n00:00:01,000 --> 00:00:02,000\n<font color=\"red\">Hello</font>\n");
+    assert!(result.output.contains("Hello"));
+    assert!(!result.output.contains("font"));
+    assert!(result
+        .dropped_features
+        .iter()
+        .any(|feature| feature.contains("HTML styling")));
+}
+
+#[test]
+fn escapes_insecure_text_without_double_escaping_entities() {
+    let result = convert_ok("1\n00:00:01,000 --> 00:00:02,000\nFish & chips &amp; 2 < 3\n");
+    assert!(result.output.contains("Fish &amp; chips &amp; 2 &lt; 3"));
+    assert!(!result.output.contains("&amp;amp;"));
+}
+
+#[test]
+fn decodes_full_html_entities_before_safe_vtt_output() {
+    let result = convert_ok("1\n00:00:01,000 --> 00:00:02,000\n&copy; &lrm; &#169; &#xA9;\n");
+    assert!(result.output.contains("© ‎ © ©"));
+}
+
+#[test]
+fn escapes_cue_arrows_in_vtt_payloads() {
+    let result = convert_ok("1\n00:00:01,000 --> 00:00:02,000\nbefore --> after\n");
+    assert!(result.output.contains("before --&gt; after"));
+}
+
+#[test]
+fn repairs_unclosed_simple_markup() {
+    let result = convert_ok("1\n00:00:01,000 --> 00:00:02,000\n<i><b>Hello\n");
+    assert!(result.output.contains("<i><b>Hello</b></i>"));
+    assert!(result
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("markup was normalized")));
+}
+
+#[test]
+fn normalizes_overlapping_simple_markup_into_valid_nesting() {
+    let result = convert_ok("1\n00:00:01,000 --> 00:00:02,000\n<i><b>Hello</i> there</b>\n");
+    assert!(result.output.contains("<i><b>Hello</b></i> there"));
+}
+
+#[test]
+fn reports_positioning_metadata() {
+    let result = convert_ok("1\n00:00:01,000 --> 00:00:02,000 X1:10 X2:20\nHello\n");
+    assert!(result
+        .dropped_features
+        .iter()
+        .any(|feature| feature.contains("positioning")));
+}
+
+#[test]
+fn detects_overlapping_cues_without_reordering_ordered_cues() {
+    let result = convert_ok(
+        "1\n00:00:01,000 --> 00:00:04,000\nOne\n\n2\n00:00:03,000 --> 00:00:05,000\nTwo\n",
+    );
+    assert!(result
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("overlap")));
+    assert!(result.output.find("One").unwrap() < result.output.find("Two").unwrap());
+}
+
+#[test]
+fn normalizes_out_of_order_cues_by_start_time() {
+    let result = convert_ok(
+        "1\n00:00:05,000 --> 00:00:06,000\nLate\n\n2\n00:00:01,000 --> 00:00:02,000\nEarly\n",
+    );
+    assert!(result.output.find("Early").unwrap() < result.output.find("Late").unwrap());
+    assert!(result
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("order was normalized")));
+}
+
+#[test]
+fn drops_duplicate_identifiers_after_first_use() {
+    let result = convert_ok(
+        "1\n00:00:01,000 --> 00:00:02,000\nOne\n\n1\n00:00:03,000 --> 00:00:04,000\nTwo\n",
+    );
+    assert_eq!(result.output.lines().filter(|line| *line == "1").count(), 1);
+    assert!(result
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("Duplicate cue identifiers")));
+}
+
+#[test]
+fn converts_html_breaks_to_real_line_breaks() {
+    let result = convert_ok("1\n00:00:01,000 --> 00:00:02,000\nOne<br>Two<br/>\n");
+    assert!(result.output.contains("One\nTwo"));
+}
+
+#[test]
+fn keeps_unknown_angle_bracket_text_visible() {
+    let result = convert_ok("1\n00:00:01,000 --> 00:00:02,000\n<laughs> softly\n");
+    assert!(result.output.contains("&lt;laughs&gt; softly"));
+}
+
+#[test]
+fn recovers_numbered_srt_cues_when_blank_lines_are_missing() {
+    let result = convert_ok(
+        "1\n00:00:01,000 --> 00:00:02,000\nOne\n2\n00:00:03,000 --> 00:00:04,000\nTwo\n",
+    );
+    assert_eq!(result.cue_count, 2);
+    assert!(result.output.contains("One"));
+    assert!(result.output.contains("Two"));
+}
+
+#[test]
+fn recovers_unnumbered_srt_cues_when_blank_lines_are_missing() {
+    let result =
+        convert_ok("00:00:01,000 --> 00:00:02,000\nOne\n00:00:03,000 --> 00:00:04,000\nTwo\n");
+    assert_eq!(result.cue_count, 2);
+}
+
+#[test]
+fn separates_a_malformed_cue_that_starts_without_a_blank_line() {
+    let result = convert_ok(
+        "1\n00:00:01,000 --> 00:00:02,000\nOne\n2\n00:00:0x,000 --> 00:00:04,000\nBad\n3\n00:00:05,000 --> 00:00:06,000\nThree\n",
+    );
+    assert_eq!(result.cue_count, 2);
+    assert_eq!(result.skipped_blocks, 1);
+    assert!(result.output.contains("One"));
+    assert!(result.output.contains("Three"));
+    assert!(!result.output.contains("Bad"));
+}
+
+#[test]
+fn rejects_instead_of_truncating_fractions_longer_than_milliseconds() {
+    let error = convert("1\n00:00:01,000 --> 00:00:02,0001\nBroken\n").unwrap_err();
+    assert!(error.contains("No valid SRT cues"));
+}
+
+#[test]
+fn rejects_absurdly_large_timestamps() {
+    let error =
+        convert("1\n99999999999:00:00,000 --> 99999999999:00:01,000\nBroken\n").unwrap_err();
+    assert!(error.contains("No valid SRT cues"));
+}
+
+#[test]
+fn rejects_vertical_tab_timestamp_whitespace() {
+    let error = convert("1\n\u{000b}00:00:01,000 --> 00:00:02,000\nBroken\n").unwrap_err();
+    assert!(error.contains("No valid SRT cues"));
+}
+
+#[test]
+fn rejects_input_above_the_local_size_limit() {
+    let input = "a".repeat(MAX_INPUT_BYTES + 1);
+    let error = convert(&input).unwrap_err();
+    assert!(error.contains("local conversion limit"));
+}
+
+#[test]
+fn converts_vtt_to_numbered_srt() {
+    let result = convert_vtt_ok("WEBVTT\n\nintro\n00:00:01.000 --> 00:00:03.500\nHello\n\n00:00:04.000 --> 00:00:05.000\nWorld\n");
+    assert_eq!(result.cue_count, 2);
+    assert!(result
+        .output
+        .starts_with("1\n00:00:01,000 --> 00:00:03,500\nHello"));
+    assert!(result
+        .output
+        .contains("2\n00:00:04,000 --> 00:00:05,000\nWorld"));
+}
+
+#[test]
+fn strips_vtt_specific_markup_and_reports_it() {
+    let result = convert_vtt_ok("WEBVTT\n\n00:00:01.000 --> 00:00:03.000 line:80% align:center\n<v Speaker><c.note>Hello</c></v> &amp; &#39;goodbye&#39;\n");
+    assert!(result.output.contains("Hello & 'goodbye'"));
+    assert!(!result.output.contains("<v"));
+    assert!(result
+        .dropped_features
+        .iter()
+        .any(|feature| feature.contains("cue settings")));
+    assert!(result
+        .dropped_features
+        .iter()
+        .any(|feature| feature.contains("WebVTT-only markup")));
+}
+
+#[test]
+fn decodes_named_vtt_entities_to_unicode_for_srt() {
+    let result =
+        convert_vtt_ok("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n&copy; &lrm; &#169; &#xA9;\n");
+    assert!(result.output.contains("© ‎ © ©"));
+}
+
+#[test]
+fn converts_nonstandard_vtt_breaks_to_srt_line_breaks() {
+    let result = convert_vtt_ok("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nOne<br>Two\n");
+    assert!(result.output.contains("One\nTwo"));
+    assert!(!result.output.contains("OneTwo"));
+}
+
+#[test]
+fn skips_real_vtt_metadata_without_counting_it_as_malformed() {
+    let result = convert_vtt_ok(
+        "WEBVTT\n\nNOTE comment\nmore\n\nSTYLE\n::cue { color: red }\n\nREGION\nid:fred\n\n00:00:01.000 --> 00:00:02.000\nHello\n",
+    );
+    assert_eq!(result.cue_count, 1);
+    assert_eq!(result.skipped_blocks, 0);
+    assert!(result
+        .dropped_features
+        .iter()
+        .any(|feature| feature.contains("metadata blocks (3 blocks)")));
+}
+
+#[test]
+fn does_not_treat_note_like_words_as_metadata() {
+    let result = convert_vtt_ok("WEBVTT\n\nNOTEBOOK\n\n00:00:01.000 --> 00:00:02.000\nHello\n");
+    assert_eq!(result.skipped_blocks, 1);
+    assert!(result
+        .dropped_features
+        .iter()
+        .all(|feature| !feature.contains("metadata blocks")));
+}
+
+#[test]
+fn does_not_treat_notes_containing_arrows_as_metadata() {
+    let result = convert_vtt_ok("WEBVTT\n\nNOTE a --> b\n\n00:00:01.000 --> 00:00:02.000\nHello\n");
+    assert_eq!(result.skipped_blocks, 1);
+}
+
+#[test]
+fn accepts_vtt_header_metadata_lines() {
+    let result = convert_vtt_ok("WEBVTT - file metadata\nKind: captions\nLanguage: en\n\n00:00:01.000 --> 00:00:02.000\nHello\n");
+    assert_eq!(result.cue_count, 1);
+    assert!(!result.output.contains("Kind: captions"));
+}
+
+#[test]
+fn recovers_vtt_cues_when_blank_lines_are_missing() {
+    let result = convert_vtt_ok(
+        "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nOne\n00:00:03.000 --> 00:00:04.000\nTwo\n",
+    );
+    assert_eq!(result.cue_count, 2);
+    assert!(result.output.contains("One"));
+    assert!(result.output.contains("Two"));
+}
+
+#[test]
+fn accepts_real_world_non_padded_vtt_timestamps() {
+    let result = convert_vtt_ok("WEBVTT\n\n0:0:1.0 --> 0:0:2.50\nHello\n");
+    assert!(result.output.contains("00:00:01,000 --> 00:00:02,500"));
+}
+
+#[test]
+fn normalizes_out_of_order_vtt_cues_by_start_time() {
+    let result = convert_vtt_ok(
+        "WEBVTT\n\n00:00:05.000 --> 00:00:06.000\nLate\n\n00:00:01.000 --> 00:00:02.000\nEarly\n",
+    );
+    assert!(result.output.find("Early").unwrap() < result.output.find("Late").unwrap());
+}
+
+#[test]
+fn vtt_output_round_trips_hostile_text_back_to_srt() {
+    let source = "1\n00:00:01,000 --> 00:00:02,000\n2 < 3 & 4 > 3 and --> here ©\n";
+    let vtt = convert_ok(source).output;
+    let round_tripped = convert_vtt_ok(&vtt);
+    assert!(round_tripped
+        .output
+        .contains("2 < 3 & 4 > 3 and --> here ©"));
+}
+
+#[test]
+fn repeated_breaks_do_not_create_blank_lines_inside_vtt_cues() {
+    let result = convert_ok("1\n00:00:01,000 --> 00:00:02,000\nOne<br><br>Two\n");
+    assert!(result.output.contains("One\nTwo"));
+    assert!(!result.output.contains("One\n\nTwo"));
+}
+
+#[test]
+fn malformed_adversarial_inputs_do_not_panic() {
+    let pieces = [
+        "WEBVTT",
+        "NOTE",
+        "STYLE",
+        "REGION",
+        "-->",
+        "00:00:01,000",
+        "00:00:02.000",
+        "<i>",
+        "</i>",
+        "<script>",
+        "&amp;",
+        "&copy;",
+        "\0",
+        "\u{feff}",
+        "\r",
+        "\n",
+        "99999999999:00:00,000",
+        "text",
+        "1",
+        " ",
+    ];
+    let mut state = 0x9e3779b9_u32;
+
+    for _ in 0..240 {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        let mut input = String::new();
+        for index in 0..24 {
+            input.push_str(pieces[(state as usize + index * 7) % pieces.len()]);
+            input.push(if index % 3 == 0 { '\n' } else { ' ' });
+        }
+        let _ = convert(&input);
+        let _ = convert_vtt_to_srt(&input);
+    }
+}
+
+#[test]
+fn null_characters_are_replaced_before_conversion() {
+    let result = convert_ok("1\n00:00:01,000 --> 00:00:02,000\nBefore\0after\n");
+    assert!(result.output.contains("Before�after"));
+    assert!(!result.output.contains('\0'));
+}
+
+#[test]
+fn converts_known_good_srt_fixture() {
+    let result = convert(include_str!("../../../fixtures/known-good.srt"))
+        .expect("known-good SRT fixture should convert");
+    assert_valid_vtt_shape(&result.output);
+    assert_eq!(result.cue_count, 10);
+    assert!(result.output.starts_with("WEBVTT"));
+    assert!(result.output.contains("00:00:30.500"));
+}
+
+#[test]
+fn converts_known_good_vtt_fixture() {
+    let result = convert_vtt_to_srt(include_str!("../../../fixtures/known-good.vtt"))
+        .expect("known-good VTT fixture should convert");
+    assert_eq!(result.cue_count, 10);
+    assert!(!result.output.contains("WEBVTT"));
+    assert!(result.output.contains("00:00:30,500"));
+}

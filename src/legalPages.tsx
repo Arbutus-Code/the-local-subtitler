@@ -82,7 +82,8 @@ export const legalPages: Record<LegalPageKey, LegalPageDefinition> = {
       {
         heading: 'Use limitations',
         paragraphs: [
-          'The application processes untrusted text in the browser. You should use a current browser, avoid untrusted local builds, and handle downloaded output according to your organization’s normal file-handling rules.',
+          'The application processes untrusted text in the browser. Files are limited to 10 MiB before decoding, and conversion input is limited to 16 MiB after decoding. Large inputs are rejected before conversion.',
+          'You should use a current browser, avoid untrusted local builds, and handle downloaded output according to your organization’s normal file-handling rules.',
         ],
       },
       {
