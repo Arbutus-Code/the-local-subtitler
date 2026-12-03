@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, DragEvent } from 'react'
-import { convertSubtitles, getConverterVersion, type ConversionDirection, type ConversionSuccess } from './lib/converter'
+import { convertSubtitles, type ConversionDirection, type ConversionSuccess } from './lib/converter'
 import { formatBytes, readSubtitleFile, type EncodingChoice } from './lib/fileEncoding'
 import { sampleSrt, sampleVtt } from './lib/sample'
 import { LegalPage, legalPageFromHash, type LegalPageKey } from './legalPages'
@@ -99,12 +99,7 @@ export default function App() {
   const [encoding, setEncoding] = useState<EncodingChoice>('auto')
   const [dragging, setDragging] = useState(false)
   const [copied, setCopied] = useState(false)
-  const [version, setVersion] = useState('loading')
   const fileInputRef = useRef<HTMLInputElement>(null)
-
-  useEffect(() => {
-    getConverterVersion().then(setVersion).catch(() => setVersion('unavailable'))
-  }, [])
 
   useEffect(() => {
     if (!input.trim()) {
@@ -224,13 +219,6 @@ export default function App() {
             <small>caption conversion console</small>
           </span>
         </a>
-        <nav className="top-actions" aria-label="Project links">
-          <span className="engine-chip" title="Rust conversion core version">core {version}</span>
-          <a href="#/privacy">Privacy</a>
-          <a href="#/security">Security</a>
-          <a href="#/terms">Terms</a>
-          <a href="https://github.com/Arbutus-Code/the-local-subtitler">Source</a>
-        </nav>
       </header>
 
       {legalRoute ? (
@@ -255,7 +243,7 @@ export default function App() {
             <div className="time-grid">
               <span>00:00:01.000</span><span>00:00:04.000</span><span>00:00:08.000</span>
             </div>
-            <p className="signal-caption">fluid rhythm → structured text</p>
+            <p className="signal-caption">fluid audio → structured text</p>
           </div>
         </section>
 
