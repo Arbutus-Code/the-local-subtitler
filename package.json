@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "packageManager": "pnpm@11.13.1",
+  "packageManager": "pnpm@12.23.0",
   "description": "Private, local-first subtitle conversion in the browser.",
   "license": "Apache-2.0",
   "scripts": {
@@ -29,10 +29,10 @@
     "playwright": "^1.65.2",
     "typescript": "^7.0.2",
     "vite": "^8.1.5",
-    "vitest": "^4.1.9"
+    "vitest": "^5.1.2"
   },
   "engines": {
-    "node": ">=20",
-    "pnpm": ">=11"
+    "node": ">=26",
+    "pnpm": ">=12"
   }
 }

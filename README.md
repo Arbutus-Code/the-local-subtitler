@@ -60,8 +60,8 @@ Known-good fixtures live in `fixtures/` and come from the Apache-2.0 `subtitle-r
 
 Prerequisites:
 
-- Node.js 20+
-- pnpm 11+
+- Node.js 26+
+- pnpm 12+
 - Rust stable with the `wasm32-unknown-unknown` target
 - `wasm-pack`
 
@@ -87,7 +87,7 @@ pnpm design:scan  # Impeccable static design scan
 
 ## Deployment
 
-`.github/workflows/pages.yml` verifies the project, builds `dist/`, and deploys it to GitHub Pages on pushes to `main`. Because this is a project Pages site, the workflow builds with `BASE_PATH=/<repository-name>/`.
+`.github/workflows/pages.yml` builds `dist/` and deploys it to GitHub Pages on pushes to `main`. The workflow is intentionally deployment-only at this stage so iteration stays fast; the verification commands above remain local quality gates. Because this is a project Pages site, the workflow builds with `BASE_PATH=/<repository-name>/`.
 
 ## Security and privacy notes
 
