@@ -6,3 +6,6 @@ wasm/target/
 *.log
 .github/agents/
 .github/skills/
+
+.env
+.env.local
