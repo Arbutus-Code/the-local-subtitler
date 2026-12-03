@@ -3,6 +3,7 @@ import type { ChangeEvent, DragEvent } from 'react'
 import { convertSubtitles, getConverterVersion, type ConversionDirection, type ConversionSuccess } from './lib/converter'
 import { formatBytes, readSubtitleFile, type EncodingChoice } from './lib/fileEncoding'
 import { sampleSrt, sampleVtt } from './lib/sample'
+import { LegalPage, legalPageFromHash, type LegalPageKey } from './legalPages'
 
 interface SourceMeta {
   name: string
@@ -54,9 +55,40 @@ function Icon({ name }: { name: 'file' | 'copy' | 'download' | 'wave' | 'shield'
   )
 }
 
+
+function GitHubIcon() {
+  return (
+    <svg className="github-icon" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
+      <path d="M12 .8C5.7.8.7 5.8.7 12c0 5 3.2 9.2 7.7 10.7.6.1.8-.2.8-.5v-2c-3.1.7-3.8-1.3-3.8-1.3-.5-1.3-1.2-1.7-1.2-1.7-1-.7.1-.7.1-.7 1.1.1 1.7 1.1 1.7 1.1 1 1.7 2.6 1.2 3.2.9.1-.7.4-1.2.7-1.5-2.5-.3-5.1-1.2-5.1-5.5 0-1.2.4-2.2 1.1-3-.1-.3-.5-1.4.1-3 0 0 .9-.3 3.1 1.1a10.8 10.8 0 0 1 5.6 0c2.2-1.4 3.1-1.1 3.1-1.1.6 1.6.2 2.7.1 3 .7.8 1.1 1.8 1.1 3 0 4.3-2.6 5.2-5.1 5.5.4.4.8 1 .8 2.1v3.1c0 .3.2.6.8.5a11.3 11.3 0 0 0 7.7-10.7C23.3 5.8 18.3.8 12 .8Z" />
+    </svg>
+  )
+}
+
 const waveformPeaks = [42, 68, 34, 88, 52, 104, 72, 38, 92, 58, 112, 46, 78, 30, 96, 64, 108, 50, 84, 36, 70, 100, 44, 74, 28, 90, 56, 102, 40, 80, 32, 94, 60, 106, 48, 76]
 
+function useLegalRoute() {
+  const [route, setRoute] = useState<LegalPageKey | null>(() => legalPageFromHash(window.location.hash))
+
+  useEffect(() => {
+    function updateRoute() {
+      setRoute(legalPageFromHash(window.location.hash))
+      window.scrollTo({ top: 0 })
+    }
+    window.addEventListener('hashchange', updateRoute)
+    return () => window.removeEventListener('hashchange', updateRoute)
+  }, [])
+
+  useEffect(() => {
+    document.title = route
+      ? `${route[0].toUpperCase()}${route.slice(1)} — The Local Subtitler`
+      : 'The Local Subtitler — private subtitle conversion'
+  }, [route])
+
+  return route
+}
+
 export default function App() {
+  const legalRoute = useLegalRoute()
   const [direction, setDirection] = useState<ConversionDirection>('srt-to-vtt')
   const [input, setInput] = useState('')
   const [result, setResult] = useState<ConversionSuccess | null>(null)
@@ -185,7 +217,7 @@ export default function App() {
   return (
     <div className="app-shell">
       <header className="topbar" aria-label="Site header">
-        <a className="brand" href="./" aria-label="The Local Subtitler home">
+        <a className="brand" href="#/" aria-label="The Local Subtitler home">
           <LogoMark />
           <span>
             <strong>The Local Subtitler</strong>
@@ -194,10 +226,16 @@ export default function App() {
         </a>
         <nav className="top-actions" aria-label="Project links">
           <span className="engine-chip" title="Rust conversion core version">core {version}</span>
+          <a href="#/privacy">Privacy</a>
+          <a href="#/security">Security</a>
+          <a href="#/terms">Terms</a>
           <a href="https://github.com/Arbutus-Code/the-local-subtitler">Source</a>
         </nav>
       </header>
 
+      {legalRoute ? (
+        <LegalPage page={legalRoute} />
+      ) : (
       <main>
         <section className="hero" aria-labelledby="hero-title">
           <div className="hero-copy">
@@ -340,34 +378,18 @@ export default function App() {
           )}
         </section>
 
-        <section className="trust-section" aria-labelledby="trust-title">
-          <div className="trust-heading">
-            <h2 id="trust-title">Built for rooms with strict rules.</h2>
-            <p>Local execution is a property of the architecture, not a promise hidden in a privacy policy.</p>
-          </div>
-          <div className="trust-grid">
-            <article>
-              <Icon name="shield" />
-              <h3>No upload path</h3>
-              <p>No backend, account, analytics beacon, cookie banner, font CDN, or third-party runtime request.</p>
-            </article>
-            <article>
-              <Icon name="wave" />
-              <h3>Rhythm made legible</h3>
-              <p>Timing, malformed cues, overlap, and feature loss are surfaced as operational feedback.</p>
-            </article>
-            <article>
-              <Icon name="file" />
-              <h3>Small enough to audit</h3>
-              <p>A purpose-built Rust parsing core, locked dependencies, fixture tests, and an Apache-2.0 license.</p>
-            </article>
-          </div>
-        </section>
       </main>
+      )}
 
       <footer className="footer">
-        <span>Apache-2.0 · static site · conversion continues offline after load</span>
-        <span>SRT ↔ VTT milestones complete · additional formats next</span>
+        <span>© 2026 <a href="https://arbutuscode.ca">Arbutus Code</a></span>
+        <nav aria-label="Legal and project links">
+          <a href="#/privacy">Privacy</a>
+          <a href="#/security">Security</a>
+          <a href="#/terms">Terms</a>
+          <a href="#/license">Apache-2.0</a>
+          <a className="source-link" href="https://github.com/Arbutus-Code/the-local-subtitler" aria-label="Source code on GitHub" title="Source code on GitHub"><GitHubIcon /></a>
+        </nav>
       </footer>
     </div>
   )
