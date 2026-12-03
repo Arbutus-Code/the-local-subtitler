@@ -211,27 +211,14 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      <header className="topbar" aria-label="Site header">
-        <a className="brand" href="#/" aria-label="The Local Subtitler home">
-          <LogoMark />
-          <span>
-            <strong>The Local Subtitler</strong>
-            <small>caption conversion console</small>
-          </span>
-        </a>
-      </header>
-
       {legalRoute ? (
         <LegalPage page={legalRoute} />
       ) : (
       <main>
         <section className="hero" aria-labelledby="hero-title">
           <div className="hero-copy">
-            <h1 id="hero-title">Captions stay in the room.</h1>
-            <p className="hero-lede">
-              A local-first subtitle workbench shaped like a recording console: precise timing in,
-              accessible caption files out, with every warning and loss rendered in plain sight.
-            </p>
+            <h1 id="hero-title">The Local Subtitler</h1>
+            <p className="hero-subtitle">Captions stay in the room.</p>
           </div>
           <div className="signal-panel" aria-hidden="true">
             <svg className="waveform" viewBox="0 0 360 150" role="img" aria-label="Audio waveform becoming timed caption lines">
@@ -370,7 +357,10 @@ export default function App() {
       )}
 
       <footer className="footer">
-        <span>© 2026 <a href="https://arbutuscode.ca">Arbutus Code</a></span>
+        <div className="footer-brand">
+          <a className="footer-mark" href="#/" aria-label="The Local Subtitler home" title="The Local Subtitler home"><LogoMark /></a>
+          <span>© 2026 <a href="https://arbutuscode.ca">Arbutus Code</a></span>
+        </div>
         <nav aria-label="Legal and project links">
           <a href="#/privacy">Privacy</a>
           <a href="#/security">Security</a>
