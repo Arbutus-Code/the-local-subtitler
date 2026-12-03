@@ -42,6 +42,10 @@ Static browser application
 
 The production WASM artifact is intentionally small: roughly **72 KB uncompressed / 33 KB gzipped** in the first build.
 
+## Offline PWA behavior
+
+Production builds generate a versioned service worker that precaches the application shell, JavaScript, CSS, WASM, fonts, manifest, and icons. Navigations use the network when available and fall back to the cached shell offline; versioned static assets are served cache-first. This makes subsequent visits and conversion available without network access after the first successful production load.
+
 ## Trust and verification controls
 
 - Rust unit tests for normal, malformed, adversarial, and known-good fixture inputs
@@ -71,6 +75,8 @@ cargo install wasm-pack --locked
 pnpm install
 pnpm dev
 ```
+
+Vite is pinned to unusual strict localhost ports so this PWA does not collide with other local applications that reuse common development ports: dev `46713`, preview `46714`, and browser E2E `46715`.
 
 Useful commands:
 

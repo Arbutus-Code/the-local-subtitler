@@ -8,14 +8,15 @@
   "license": "Apache-2.0",
   "scripts": {
     "dev": "pnpm build:wasm && vite",
-    "build": "pnpm build:wasm && vite build",
+    "build": "pnpm build:wasm && vite build && pnpm build:pwa",
+    "build:pwa": "node scripts/generate-service-worker.mjs",
     "build:wasm": "wasm-pack build wasm --target web --out-dir ../src/wasm/pkg --release",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "node tests/e2e.mjs",
     "test:core": "cargo test --manifest-path wasm/Cargo.toml && cd wasm && wasm-pack test --node --lib",
-    "verify": "pnpm test:core && pnpm build:wasm && pnpm typecheck && pnpm test && vite build && pnpm test:e2e",
+    "verify": "pnpm test:core && pnpm build:wasm && pnpm typecheck && pnpm test && vite build && pnpm build:pwa && pnpm test:e2e",
     "design:scan": "npx --yes impeccable detect src index.html"
   },
   "dependencies": {

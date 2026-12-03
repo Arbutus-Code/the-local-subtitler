@@ -5,7 +5,8 @@ import { chromium } from 'playwright'
 
 const types = new Map([
   ['.html', 'text/html'], ['.js', 'text/javascript'], ['.css', 'text/css'],
-  ['.wasm', 'application/wasm'], ['.svg', 'image/svg+xml'], ['.woff2', 'font/woff2'], ['.map', 'application/json'],
+  ['.wasm', 'application/wasm'], ['.svg', 'image/svg+xml'], ['.png', 'image/png'],
+  ['.webmanifest', 'application/manifest+json'], ['.woff2', 'font/woff2'], ['.map', 'application/json'],
 ])
 const server = createServer(async (request, response) => {
   try {
@@ -19,7 +20,7 @@ const server = createServer(async (request, response) => {
     response.writeHead(404).end('not found')
   }
 })
-await new Promise(resolve => server.listen(4174, '127.0.0.1', resolve))
+await new Promise(resolve => server.listen(46715, '127.0.0.1', resolve))
 
 const browser = await chromium.launch({ headless: true })
 try {
@@ -27,12 +28,70 @@ try {
   const errors = []
   page.on('pageerror', error => errors.push(`pageerror: ${error.message}`))
   page.on('console', message => { if (message.type() === 'error') errors.push(`console: ${message.text()}`) })
-  await page.goto('http://127.0.0.1:4174/', { waitUntil: 'networkidle' })
+  await page.goto('http://127.0.0.1:46715/', { waitUntil: 'networkidle' })
+  const manifestHref = await page.locator('link[rel="manifest"]').getAttribute('href')
+  if (!manifestHref) throw new Error('web app manifest link missing')
+  const manifest = await page.evaluate(async (href) => {
+    const manifestUrl = new URL(href, window.location.href)
+    const response = await fetch(manifestUrl)
+    if (!response.ok) throw new Error('web app manifest did not load')
+    const manifest = await response.json()
+    for (const icon of manifest.icons ?? []) {
+      const iconUrl = new URL(icon.src, manifestUrl)
+      const iconResponse = await fetch(iconUrl)
+      if (!iconResponse.ok) throw new Error(`manifest icon did not load: ${icon.src}`)
+      const image = new Image()
+      image.src = iconUrl.href
+      await image.decode()
+      if (`${image.naturalWidth}x${image.naturalHeight}` !== icon.sizes) {
+        throw new Error(`manifest icon dimensions mismatch: ${icon.src}`)
+      }
+    }
+    return manifest
+  }, manifestHref)
+  if (manifest.name !== 'The Local Subtitler' || manifest.short_name !== 'Subtitler') throw new Error('manifest names incorrect')
+  const iconKeys = new Set(manifest.icons.map((icon) => `${icon.sizes}:${icon.purpose}`))
+  for (const required of ['192x192:any', '512x512:any', '192x192:maskable', '512x512:maskable']) {
+    if (!iconKeys.has(required)) throw new Error(`manifest icon missing: ${required}`)
+  }
+  const linkedIconsOk = await page.evaluate(async () => {
+    const links = [...document.querySelectorAll('link[rel="icon"], link[rel="apple-touch-icon"]')]
+    for (const link of links) {
+      const response = await fetch(link.href)
+      if (!response.ok) return false
+    }
+    return links.length >= 4
+  })
+  if (!linkedIconsOk) throw new Error('linked favicon or Apple touch icon missing')
+  const serviceWorkerSupported = await page.evaluate(() => 'serviceWorker' in navigator)
+  if (!serviceWorkerSupported) throw new Error('service workers unsupported in verification browser')
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null)
+  const serviceWorkerState = await page.evaluate(async () => {
+    const registration = await navigator.serviceWorker.ready
+    const cacheNames = await caches.keys()
+    const cacheName = cacheNames.find((name) => name.startsWith('the-local-subtitler-'))
+    const cacheKeys = cacheName
+      ? (await (await caches.open(cacheName)).keys()).map((request) => new URL(request.url).pathname)
+      : []
+    return {
+      cacheKeys,
+      controlled: Boolean(navigator.serviceWorker.controller),
+      scriptURL: registration.active?.scriptURL ?? '',
+    }
+  })
+  if (!serviceWorkerState.controlled || !serviceWorkerState.scriptURL.endsWith('/service-worker.js')) {
+    throw new Error('service worker did not control the production page')
+  }
+  if (!serviceWorkerState.cacheKeys.some((path) => path.endsWith('.wasm'))) throw new Error('service worker did not precache the WASM asset')
+  if (!serviceWorkerState.cacheKeys.some((path) => path.endsWith('manifest.webmanifest'))) throw new Error('service worker did not precache the manifest')
+  if (!serviceWorkerState.cacheKeys.some((path) => path.endsWith('/'))) throw new Error('service worker did not precache the application shell')
   await page.getByRole('button', { name: 'Load sample' }).click()
   await page.waitForSelector('textarea[aria-label="VTT output"]')
   const vtt = await page.locator('textarea[aria-label="VTT output"]').inputValue()
   if (!vtt.includes('WEBVTT') || !vtt.includes('00:00:01.000')) throw new Error('SRT to VTT output missing')
   await page.context().setOffline(true)
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null)
   await page.getByRole('button', { name: 'VTT → SRT' }).click()
   await page.getByRole('button', { name: 'Load sample' }).click()
   await page.waitForSelector('textarea[aria-label="SRT output"]')

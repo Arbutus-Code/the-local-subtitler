@@ -13,6 +13,11 @@
 - Keep npm and Cargo dependencies current. Check `pnpm outdated` and the crates index when doing maintenance.
 - Prefer dependency versions that have been published for at least seven days unless the user explicitly accepts a fresher release.
 
+## Local ports
+
+- Use the project's intentionally unusual strict ports: dev `46713`, preview `46714`, and browser E2E `46715`.
+- Do not change these to common development ports. Service workers are origin-scoped, so a PWA registered on a reused localhost port can interfere with unrelated apps tested later on that port.
+
 ## Deployment
 
 - GitHub Pages source is `GitHub Actions`, not a branch.

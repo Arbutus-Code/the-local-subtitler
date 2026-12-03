@@ -17,6 +17,14 @@ function developmentCspRelief(): Plugin {
 export default defineConfig({
   base: process.env.BASE_PATH || '/',
   plugins: [react(), developmentCspRelief()],
+  server: {
+    port: 46713,
+    strictPort: true,
+  },
+  preview: {
+    port: 46714,
+    strictPort: true,
+  },
   build: {
     sourcemap: true,
     target: 'es2022',

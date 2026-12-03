@@ -217,7 +217,7 @@ export default function App() {
         <section className="hero" aria-labelledby="hero-title">
           <div className="hero-copy">
             <h1 id="hero-title">The Local Subtitler</h1>
-            <p className="hero-subtitle">Captions stay in the room.</p>
+            <p className="hero-subtitle">Your captions don't leave the page.</p>
           </div>
           <div className="signal-panel" aria-hidden="true">
             <svg className="waveform" viewBox="0 0 360 150" role="img" aria-label="Audio waveform becoming timed caption lines">
@@ -229,7 +229,7 @@ export default function App() {
             <div className="time-grid">
               <span>00:00:01.000</span><span>00:00:04.000</span><span>00:00:08.000</span>
             </div>
-            <p className="signal-caption">fluid audio → structured text</p>
+            <p className="signal-caption">fluid audio → structured text -&gt; the structured text you need</p>
           </div>
         </section>
 
