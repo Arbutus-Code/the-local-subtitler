@@ -1,0 +1,38 @@
+{
+  "name": "the-local-subtitler",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "packageManager": "pnpm@11.13.1",
+  "description": "Private, local-first subtitle conversion in the browser.",
+  "license": "Apache-2.0",
+  "scripts": {
+    "dev": "pnpm build:wasm && vite",
+    "build": "pnpm build:wasm && vite build",
+    "build:wasm": "wasm-pack build wasm --target web --out-dir ../src/wasm/pkg --release",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:e2e": "node tests/e2e.mjs",
+    "test:core": "cargo test --manifest-path wasm/Cargo.toml && cd wasm && wasm-pack test --node --lib",
+    "verify": "pnpm test:core && pnpm build:wasm && pnpm typecheck && pnpm test && vite build && pnpm test:e2e",
+    "design:scan": "npx --yes impeccable detect src index.html"
+  },
+  "dependencies": {
+    "react": "^19.2.7",
+    "react-dom": "^19.2.7"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.17",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^6.0.3",
+    "playwright": "^1.65.2",
+    "typescript": "^7.0.2",
+    "vite": "^8.1.5",
+    "vitest": "^4.1.9"
+  },
+  "engines": {
+    "node": ">=20",
+    "pnpm": ">=11"
+  }
+}
