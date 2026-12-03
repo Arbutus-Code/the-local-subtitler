@@ -179,7 +179,7 @@ export function LegalPage({ page }: { page: LegalPageKey }) {
           </div>
           <div>
             <dt>Applies to</dt>
-            <dd>the hosted static website</dd>
+            <dd>the local subtitler</dd>
           </div>
         </dl>
       </header>
