@@ -32,8 +32,8 @@ export const legalPages: Record<LegalPageKey, LegalPageDefinition> = {
       {
         heading: 'Information the application does not collect',
         paragraphs: [
-          'The current version does not use a service worker, browser database, account system, analytics script, or advertising script.',
-          'The application code does not set cookies. It does not load third-party fonts, tracking pixels, or runtime CDN resources. Fonts and the WebAssembly conversion file are served with the application.',
+          'The current version does not use a browser database, account system, analytics script, or advertising script. A service worker caches only the static application files so the tool can reopen offline; it does not store subtitle content, converted output, file names, or conversion reports.',
+          'The application code does not set cookies. It does not load third-party fonts, tracking pixels, or runtime CDN resources. Fonts and the WebAssembly conversion file are served with the application. Browser site-data controls can clear the offline application cache.',
         ],
       },
       {
@@ -74,7 +74,7 @@ export const legalPages: Record<LegalPageKey, LegalPageDefinition> = {
       {
         heading: 'Dependencies and verification',
         paragraphs: [
-          'Dependencies are locked in package manifests. The Rust conversion logic does not use an external subtitle parsing library. Browser dependencies are limited to the React interface, Vite build tooling, test tooling, and their transitive packages.',
+          'Dependencies are locked in package manifests. The Rust conversion core uses the quick-xml crate for XML tokenization plus small serialization and HTML-entity support crates; subtitle parsing, normalization, and conversion-report logic remain in this repository. Browser dependencies are limited to the React interface, Vite build tooling, test tooling, and their transitive packages.',
           'Verification currently includes Rust parser tests, WebAssembly boundary tests, TypeScript typechecking, frontend unit tests, fixture conversion tests, and a production browser test that disables network access before converting sample text.',
           'These tests reduce risk, but they do not prove that the software is free of defects.',
         ],
