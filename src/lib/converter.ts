@@ -15,6 +15,27 @@ export interface CueData {
   startMs: number
   endMs: number
   text: string
+  speaker?: string | null
+  alignment?: 'start' | 'center' | 'end' | string | null
+  vttSettings?: string | null
+  assLayer?: string | null
+  assStyle?: string | null
+  assMarginL?: string | null
+  assMarginR?: string | null
+  assMarginV?: string | null
+  assEffect?: string | null
+  ttmlStyle?: string | null
+  ttmlRegion?: string | null
+}
+
+export interface DocumentData {
+  format?: string | null
+  vttHeader?: string | null
+  vttMetadataBlocks?: string[]
+  assScriptInfo?: string | null
+  assStyles?: string | null
+  ttmlRootOpen?: string | null
+  ttmlHead?: string | null
 }
 
 export interface ConversionSuccess {
@@ -29,6 +50,7 @@ export interface ConversionSuccess {
   warnings: string[]
   droppedFeatures: string[]
   durationMs: number
+  document: DocumentData
 }
 
 export interface DetectionSuccess {
@@ -92,9 +114,9 @@ export async function repairSubtitles(input: string, inputFormat: SourceFormatCh
   return payload
 }
 
-export async function serializeCueData(cues: CueData[], outputFormat: SubtitleFormat): Promise<string> {
+export async function serializeCueData(cues: CueData[], outputFormat: SubtitleFormat, document?: DocumentData): Promise<string> {
   await loadConverter()
-  const payload = JSON.parse(serialize_cues(JSON.stringify(cues), outputFormat)) as { ok: true; output: string } | ConversionFailure
+  const payload = JSON.parse(serialize_cues(JSON.stringify(cues), outputFormat, document ? JSON.stringify(document) : null)) as { ok: true; output: string } | ConversionFailure
   if (!payload.ok) throw new Error(payload.error)
   return payload.output
 }

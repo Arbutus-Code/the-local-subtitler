@@ -1,6 +1,6 @@
 use super::blocks::subtitle_blocks;
 use super::model::{push_warning, Cue, ParsedSubtitles};
-use super::timestamps::parse_timing_line;
+use super::timestamps::parse_timestamp;
 
 pub(crate) fn parse_vtt(normalized: &str) -> ParsedSubtitles {
     let mut parsed = ParsedSubtitles::default();
@@ -10,7 +10,8 @@ pub(crate) fn parse_vtt(normalized: &str) -> ParsedSubtitles {
         .and_then(|block| block.lines.first())
         .is_some_and(|line| is_webvtt_header(line))
     {
-        blocks.remove(0);
+        let header = blocks.remove(0);
+        parsed.document.vtt_header = Some(header.lines.join("\n"));
     } else {
         push_warning(
             &mut parsed.warnings,
@@ -24,6 +25,7 @@ pub(crate) fn parse_vtt(normalized: &str) -> ParsedSubtitles {
         let block_lines = block.lines;
         if is_metadata_block(&block_lines) {
             parsed.metadata_blocks += 1;
+            parsed.document.vtt_metadata_blocks.push(block_lines.join("\n"));
             continue;
         }
 
@@ -36,8 +38,7 @@ pub(crate) fn parse_vtt(normalized: &str) -> ParsedSubtitles {
             continue;
         };
 
-        let Some((start_ms, end_ms, has_settings)) = parse_timing_line(block_lines[timing_index])
-        else {
+        let Some((start_ms, end_ms, vtt_settings)) = parse_vtt_timing_line(block_lines[timing_index]) else {
             parsed.skipped_blocks += 1;
             push_warning(
                 &mut parsed.warnings,
@@ -54,7 +55,7 @@ pub(crate) fn parse_vtt(normalized: &str) -> ParsedSubtitles {
             );
             continue;
         }
-        if has_settings {
+        if vtt_settings.is_some() {
             parsed.cue_settings += 1;
         }
 
@@ -87,15 +88,74 @@ pub(crate) fn parse_vtt(normalized: &str) -> ParsedSubtitles {
             continue;
         }
 
+        let (speaker, text) = extract_vtt_voice(&raw_text);
         parsed.cues.push(Cue {
             identifier,
             start_ms,
             end_ms,
-            text: raw_text,
+            text,
+            speaker,
+            alignment: vtt_settings.as_deref().and_then(parse_vtt_alignment),
+            vtt_settings,
+            ..Cue::default()
         });
     }
 
     parsed
+}
+
+fn parse_vtt_timing_line(line: &str) -> Option<(u64, u64, Option<String>)> {
+    let (start_raw, remainder) = line.split_once("-->")?;
+    let remainder = remainder.trim_start_matches(|character| matches!(character, ' ' | '\t' | '\x0c'));
+    let end_length = remainder
+        .find(|character: char| matches!(character, ' ' | '\t' | '\x0c'))
+        .unwrap_or(remainder.len());
+    if end_length == 0 {
+        return None;
+    }
+    let end_raw = &remainder[..end_length];
+    let settings = remainder[end_length..]
+        .trim_matches(|character| matches!(character, ' ' | '\t' | '\x0c'));
+    let start_ms = parse_timestamp(start_raw)?;
+    let end_ms = parse_timestamp(end_raw)?;
+    Some((start_ms, end_ms, (!settings.is_empty()).then(|| settings.to_string())))
+}
+
+fn parse_vtt_alignment(settings: &str) -> Option<String> {
+    settings.split_whitespace().find_map(|setting| {
+        setting.strip_prefix("align:").and_then(|value| match value {
+            "start" | "left" => Some("start".to_string()),
+            "center" | "middle" => Some("center".to_string()),
+            "end" | "right" => Some("end".to_string()),
+            _ => None,
+        })
+    })
+}
+
+fn extract_vtt_voice(text: &str) -> (Option<String>, String) {
+    let trimmed = text.trim_start();
+    if !trimmed.to_ascii_lowercase().starts_with("<v") {
+        return (None, text.to_string());
+    }
+    let Some(open_end) = trimmed.find('>') else {
+        return (None, text.to_string());
+    };
+    if open_end > 160 || !trimmed[open_end + 1..].trim_end().ends_with("</v>") {
+        return (None, text.to_string());
+    }
+    let annotation_raw = trimmed[2..open_end].trim();
+    let annotation = annotation_raw
+        .split_once(char::is_whitespace)
+        .map(|(_, speaker)| speaker.trim())
+        .unwrap_or(annotation_raw)
+        .trim_matches(|character| matches!(character, '<' | '>' | '&'));
+    let inner_start = open_end + 1;
+    let inner_end = trimmed.len().saturating_sub(4);
+    let inner = trimmed[inner_start..inner_end].trim_end_matches("</v>").trim_matches('\n');
+    if inner.trim().is_empty() {
+        return (None, text.to_string());
+    }
+    ((!annotation.is_empty()).then(|| annotation.to_string()), inner.to_string())
 }
 
 fn is_webvtt_header(line: &str) -> bool {

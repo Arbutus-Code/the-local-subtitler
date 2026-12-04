@@ -72,6 +72,7 @@ pub(crate) fn parse_srt(normalized: &str) -> ParsedSubtitles {
             start_ms,
             end_ms,
             text: raw_text,
+            ..Cue::default()
         });
     }
 

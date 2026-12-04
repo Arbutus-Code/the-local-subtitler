@@ -16,10 +16,10 @@ pub(crate) use format::detect_format;
 use format::{DetectionResult, SubtitleFormat};
 use model::{
     apply_time_shift, Cue, CueData, duration_ms, enforce_unique_identifiers, normalize_cue_order, push_warning,
-    validate_input_size, ConversionSuccess, MAX_TIMESTAMP_MS,
+    validate_input_size, ConversionSuccess, DocumentData, MAX_TIMESTAMP_MS,
 };
 use sbv::parse_sbv;
-use serialize::serialize_target;
+use serialize::serialize_target_with_document;
 use srt::parse_srt;
 use ttml::parse_ttml;
 use vtt::parse_vtt;
@@ -72,7 +72,7 @@ pub fn repair_timing_subtitles(
     cues.retain(|cue| cue.end_ms > cue.start_ms);
     let zeroed = original - cues.len();
     if overlaps_fixed > 0 || zeroed > 0 {
-        result.output = serialize_target(&cues, concrete).output;
+        result.output = serialize_target_with_document(&cues, concrete, Some(&result.document)).output;
         result.cues = cues.iter().map(CueData::from).collect();
         result.cue_count = cues.len();
         result.duration_ms = duration_ms(&cues);
@@ -126,6 +126,7 @@ pub fn convert_subtitles(
         return Err(no_valid_cues_error(input_format));
     }
 
+    parsed.document.format = Some(input_format.as_str().to_string());
     let mut warnings = std::mem::take(&mut parsed.warnings);
     normalize_cue_order(&mut parsed.cues, &mut warnings);
     enforce_unique_identifiers(&mut parsed.cues, &mut warnings);
@@ -134,7 +135,7 @@ pub fn convert_subtitles(
         return Err("Every cue moved before zero after the time shift. Use a smaller negative shift.".to_string());
     }
 
-    let serialization = serialize_target(&parsed.cues, output_format);
+    let serialization = serialize_target_with_document(&parsed.cues, output_format, Some(&parsed.document));
     let sanitize_stats = serialization.sanitize_stats;
     if sanitize_stats.repaired_tags > 0 {
         push_warning(
@@ -154,16 +155,36 @@ pub fn convert_subtitles(
             _ => "Source cue positioning metadata".to_string(),
         });
     }
-    if parsed.cue_settings > 0 {
-        dropped_features.push(
-            "WebVTT cue settings such as line, position, size, and align".to_string(),
-        );
+    let untranslated_vtt_settings = parsed.cues.iter().filter(|cue| {
+        cue.vtt_settings.as_deref().is_some_and(|settings| {
+            settings.split_whitespace().any(|setting| !setting.starts_with("align:"))
+        })
+    }).count();
+    if untranslated_vtt_settings > 0 && output_format != SubtitleFormat::Vtt {
+        dropped_features.push(format!(
+            "WebVTT cue settings such as line, position, and size ({} cue{})",
+            untranslated_vtt_settings,
+            if untranslated_vtt_settings == 1 { "" } else { "s" }
+        ));
     }
-    if parsed.metadata_blocks > 0 {
+    if parsed.metadata_blocks > 0 && output_format != SubtitleFormat::Vtt {
         dropped_features.push(format!(
             "WebVTT metadata blocks ({} block{})",
             parsed.metadata_blocks,
             if parsed.metadata_blocks == 1 { "" } else { "s" }
+        ));
+    }
+    if parsed.style_definitions > 0 && input_format != output_format {
+        let label = match input_format {
+            SubtitleFormat::Ass | SubtitleFormat::Ssa => "ASS/SSA styling definitions",
+            SubtitleFormat::Ttml => "TTML style definitions",
+            _ => "Source style definitions",
+        };
+        dropped_features.push(format!(
+            "{} ({} section{})",
+            label,
+            parsed.style_definitions,
+            if parsed.style_definitions == 1 { "" } else { "s" }
         ));
     }
     if parsed.advanced_formatting > 0 {
@@ -184,6 +205,23 @@ pub fn convert_subtitles(
                 if parsed.advanced_formatting == 1 { "" } else { "s" }
             ),
         });
+    }
+
+    let speaker_count = parsed.cues.iter().filter(|cue| cue.speaker.is_some()).count();
+    if speaker_count > 0 && matches!(output_format, SubtitleFormat::Srt | SubtitleFormat::Sbv) {
+        dropped_features.push(format!(
+            "Speaker identity ({} cue{})",
+            speaker_count,
+            if speaker_count == 1 { "" } else { "s" }
+        ));
+    }
+    let alignment_count = parsed.cues.iter().filter(|cue| cue.alignment.is_some()).count();
+    if alignment_count > 0 && matches!(output_format, SubtitleFormat::Srt | SubtitleFormat::Sbv) {
+        dropped_features.push(format!(
+            "Cue alignment metadata ({} cue{})",
+            alignment_count,
+            if alignment_count == 1 { "" } else { "s" }
+        ));
     }
 
     let identifier_count = parsed.cues.iter().filter(|cue| cue.identifier.is_some()).count();
@@ -238,11 +276,16 @@ pub fn convert_subtitles(
         warnings,
         dropped_features,
         duration_ms: duration_ms(&parsed.cues),
+        document: parsed.document.clone(),
     })
 }
 
 
-pub fn serialize_cues_json(cues_json: &str, output_format_name: &str) -> Result<String, String> {
+pub fn serialize_cues_with_document_json(
+    cues_json: &str,
+    output_format_name: &str,
+    document_json: Option<&str>,
+) -> Result<String, String> {
     let output_format = SubtitleFormat::parse(output_format_name)
         .ok_or_else(|| format!("Unsupported target format '{output_format_name}'."))?;
     let raw: serde_json::Value = serde_json::from_str(cues_json)
@@ -258,13 +301,34 @@ pub fn serialize_cues_json(cues_json: &str, output_format_name: &str) -> Result<
         let (Some(start_ms), Some(end_ms), Some(text)) = (start_ms, end_ms, text) else {
             return Err("The cue editor produced invalid cue data.".to_string());
         };
-        data.push(CueData { identifier, start_ms, end_ms, text: text.to_string() });
+        let optional_string = |name: &str| row.get(name).and_then(|value| value.as_str()).map(str::to_string);
+        data.push(CueData {
+            identifier,
+            start_ms,
+            end_ms,
+            text: text.to_string(),
+            speaker: optional_string("speaker"),
+            alignment: optional_string("alignment"),
+            vtt_settings: optional_string("vttSettings"),
+            ass_layer: optional_string("assLayer"),
+            ass_style: optional_string("assStyle"),
+            ass_margin_l: optional_string("assMarginL"),
+            ass_margin_r: optional_string("assMarginR"),
+            ass_margin_v: optional_string("assMarginV"),
+            ass_effect: optional_string("assEffect"),
+            ttml_style: optional_string("ttmlStyle"),
+            ttml_region: optional_string("ttmlRegion"),
+        });
     }
     let cues: Vec<Cue> = data.into_iter().map(Cue::from).collect();
     if cues.iter().any(|cue| cue.end_ms <= cue.start_ms || cue.end_ms > MAX_TIMESTAMP_MS) {
         return Err("Every cue must end after it starts.".to_string());
     }
-    Ok(serialize_target(&cues, output_format).output)
+    let document = document_json
+        .map(|json| serde_json::from_str::<DocumentData>(json)
+            .map_err(|_| "The cue editor produced invalid document metadata.".to_string()))
+        .transpose()?;
+    Ok(serialize_target_with_document(&cues, output_format, document.as_ref()).output)
 }
 
 pub fn detect_subtitle_format(input: &str, filename_hint: &str) -> DetectionResult {

@@ -3,6 +3,9 @@ use super::timestamps::parse_ass_timestamp;
 
 pub(crate) fn parse_ass(normalized: &str) -> ParsedSubtitles {
     let mut parsed = ParsedSubtitles::default();
+    let (script_info, styles) = extract_ass_document_sections(normalized);
+    parsed.document.ass_script_info = script_info;
+    parsed.document.ass_styles = styles;
     let mut in_events = false;
     let mut fields = default_ass_fields();
     let mut saw_custom_format = false;
@@ -96,7 +99,8 @@ pub(crate) fn parse_ass(normalized: &str) -> ParsedSubtitles {
             continue;
         }
 
-        let canonical = canonicalize_ass_text(text, &mut parsed.advanced_formatting);
+        let mut alignment = None;
+        let canonical = canonicalize_ass_text(text, &mut parsed.advanced_formatting, &mut alignment);
         if canonical.trim().is_empty() {
             parsed.skipped_blocks += 1;
             push_warning(
@@ -105,18 +109,63 @@ pub(crate) fn parse_ass(normalized: &str) -> ParsedSubtitles {
             );
             continue;
         }
+        let owned_field = |wanted: &str| field_value(wanted).filter(|value| !value.is_empty()).map(str::to_string);
         parsed.cues.push(Cue {
             identifier: None,
             start_ms,
             end_ms,
             text: canonical,
+            speaker: owned_field("name"),
+            alignment,
+            ass_layer: owned_field("layer").or_else(|| owned_field("marked")),
+            ass_style: owned_field("style"),
+            ass_margin_l: owned_field("marginl"),
+            ass_margin_r: owned_field("marginr"),
+            ass_margin_v: owned_field("marginv"),
+            ass_effect: owned_field("effect"),
+            ..Cue::default()
         });
     }
 
     if saw_style {
-        parsed.advanced_formatting += 1;
+        parsed.style_definitions += 1;
     }
     parsed
+}
+
+
+fn extract_ass_document_sections(input: &str) -> (Option<String>, Option<String>) {
+    enum Section {
+        ScriptInfo,
+        Styles,
+        Other,
+    }
+
+    let mut section = Section::Other;
+    let mut script_info = Vec::new();
+    let mut styles = Vec::new();
+    for line in input.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            section = if trimmed.eq_ignore_ascii_case("[script info]") {
+                Section::ScriptInfo
+            } else if trimmed.eq_ignore_ascii_case("[v4+ styles]") || trimmed.eq_ignore_ascii_case("[v4 styles]") {
+                Section::Styles
+            } else {
+                Section::Other
+            };
+        }
+        match section {
+            Section::ScriptInfo => script_info.push(line),
+            Section::Styles => styles.push(line),
+            Section::Other => {}
+        }
+    }
+
+    (
+        (!script_info.is_empty()).then(|| script_info.join("\n").trim().to_string()),
+        (!styles.is_empty()).then(|| styles.join("\n").trim().to_string()),
+    )
 }
 
 fn default_ass_fields() -> Vec<String> {
@@ -129,7 +178,7 @@ fn default_ass_fields() -> Vec<String> {
     .collect()
 }
 
-fn canonicalize_ass_text(text: &str, advanced_formatting: &mut usize) -> String {
+fn canonicalize_ass_text(text: &str, advanced_formatting: &mut usize, alignment: &mut Option<String>) -> String {
     let mut output = String::with_capacity(text.len());
     let mut open_tags: Vec<char> = Vec::new();
     let mut chars = text.chars().peekable();
@@ -151,7 +200,7 @@ fn canonicalize_ass_text(text: &str, advanced_formatting: &mut usize) -> String 
                     output.push_str(&block);
                     continue;
                 }
-                apply_ass_override_block(&block, &mut output, &mut open_tags, advanced_formatting);
+                apply_ass_override_block(&block, &mut output, &mut open_tags, advanced_formatting, alignment);
             }
             '\\' => {
                 match chars.peek().copied() {
@@ -192,6 +241,7 @@ fn apply_ass_override_block(
     output: &mut String,
     open_tags: &mut Vec<char>,
     advanced_formatting: &mut usize,
+    alignment: &mut Option<String>,
 ) {
     if !block.starts_with('\\') {
         output.push('{');
@@ -202,6 +252,20 @@ fn apply_ass_override_block(
 
     for command in block.split('\\').filter(|command| !command.is_empty()) {
         let lower = command.to_ascii_lowercase();
+        if let Some(value) = lower.strip_prefix("an") {
+            if let Ok(code) = value.trim().parse::<u8>() {
+                *alignment = Some(match code {
+                    1 | 4 | 7 => "start".to_string(),
+                    2 | 5 | 8 => "center".to_string(),
+                    3 | 6 | 9 => "end".to_string(),
+                    _ => {
+                        *advanced_formatting += 1;
+                        continue;
+                    }
+                });
+                continue;
+            }
+        }
         if lower.starts_with('i') {
             let value = lower[1..].trim_start_matches(|c: char| c.is_whitespace());
             if value.starts_with('1') || value.is_empty() {

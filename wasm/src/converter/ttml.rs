@@ -6,12 +6,13 @@ use quick_xml::Reader;
 use super::model::{push_warning, Cue, ParsedSubtitles};
 use super::timestamps::parse_timestamp;
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 struct StyleProps {
     bold: bool,
     italic: bool,
     underline: bool,
     unsupported: bool,
+    text_align: Option<String>,
 }
 
 #[derive(Debug)]
@@ -20,6 +21,10 @@ struct ParagraphState {
     start_ms: u64,
     end_ms: u64,
     valid: bool,
+    speaker: Option<String>,
+    alignment: Option<String>,
+    style_reference: Option<String>,
+    region: Option<String>,
     text: String,
     active: StyleProps,
     spans: Vec<Vec<char>>,
@@ -28,8 +33,11 @@ struct ParagraphState {
 pub(crate) fn parse_ttml(normalized: &str) -> ParsedSubtitles {
     let styles = collect_styles(normalized);
     let mut parsed = ParsedSubtitles::default();
+    let (root_open, head) = extract_ttml_document_parts(normalized);
+    parsed.document.ttml_root_open = root_open;
+    parsed.document.ttml_head = head;
     if !styles.is_empty() {
-        parsed.advanced_formatting += styles.values().filter(|style| style.unsupported).count();
+        parsed.style_definitions += styles.values().filter(|style| style.unsupported).count();
     }
 
     let mut reader = ttml_reader(normalized);
@@ -149,6 +157,27 @@ pub(crate) fn parse_ttml(normalized: &str) -> ParsedSubtitles {
     parsed
 }
 
+
+fn extract_ttml_document_parts(input: &str) -> (Option<String>, Option<String>) {
+    let root_open = input.find("<tt").and_then(|start| {
+        input[start..]
+            .find('>')
+            .map(|length| input[start..=start + length].to_string())
+    });
+    let head = input.find("<head").and_then(|start| {
+        if let Some(empty_end) = input[start..].find("/>") {
+            let open_end = input[start..].find('>')?;
+            if empty_end + 1 == open_end {
+                return Some(input[start..=start + open_end].to_string());
+            }
+        }
+        input[start..]
+            .find("</head>")
+            .map(|end| input[start..start + end + "</head>".len()].to_string())
+    });
+    (root_open, head)
+}
+
 fn ttml_reader<'a>(input: &'a str) -> Reader<&'a [u8]> {
     let mut reader = Reader::from_str(input);
     let config = reader.config_mut();
@@ -191,6 +220,9 @@ fn paragraph_state(
     let mut begin = None;
     let mut end = None;
     let mut dur = None;
+    let mut speaker = None;
+    let mut style_reference = None;
+    let mut region = None;
     for attribute in element.attributes().with_checks(false).flatten() {
         let name = local_name(attribute.key.as_ref());
         let Ok(value) = attribute.normalized_value(quick_xml::XmlVersion::Implicit1_0) else {
@@ -200,6 +232,9 @@ fn paragraph_state(
             "begin" => begin = parse_ttml_time(&value),
             "end" => end = parse_ttml_time(&value),
             "dur" => dur = parse_ttml_time(&value),
+            "agent" => speaker = Some(value.to_string()),
+            "style" => style_reference = Some(value.to_string()),
+            "region" => region = Some(value.to_string()),
             _ => {}
         }
     }
@@ -212,6 +247,10 @@ fn paragraph_state(
         start_ms,
         end_ms,
         valid: begin.is_some() && (end.is_some() || dur.is_some()) && end_ms > start_ms,
+        speaker,
+        alignment: props.text_align.clone(),
+        style_reference,
+        region,
         text: String::new(),
         active: StyleProps::default(),
         spans: Vec::new(),
@@ -242,11 +281,17 @@ fn element_style_props(
     let mut merged = StyleProps::default();
     for reference in referenced {
         if let Some(style) = styles.get(&reference) {
+            if merged.text_align.is_none() {
+                merged.text_align = style.text_align.clone();
+            }
             merged.bold |= style.bold;
             merged.italic |= style.italic;
             merged.underline |= style.underline;
             merged.unsupported |= style.unsupported;
         }
+    }
+    if props.text_align.is_some() {
+        merged.text_align = props.text_align.clone();
     }
     merged.bold |= props.bold;
     merged.italic |= props.italic;
@@ -281,7 +326,18 @@ fn apply_style_attribute(name: &str, value: &str, props: &mut StyleProps) {
         "fontweight" if value.contains("bold") || value.parse::<u16>().is_ok_and(|weight| weight >= 600) => props.bold = true,
         "textdecoration" if value.contains("underline") && !value.contains("nounderline") => props.underline = true,
         "fontstyle" | "fontweight" | "textdecoration" => {}
-        "color" | "backgroundcolor" | "fontsize" | "fontfamily" | "textalign"
+        "textalign" => {
+            props.text_align = match value.as_str() {
+                "start" | "left" => Some("start".to_string()),
+                "center" | "middle" => Some("center".to_string()),
+                "end" | "right" => Some("end".to_string()),
+                _ => {
+                    props.unsupported = true;
+                    None
+                }
+            }
+        }
+        "color" | "backgroundcolor" | "fontsize" | "fontfamily"
         | "displayalign" | "extent" | "origin" | "position" | "writingmode" | "direction" => {
             props.unsupported = true
         }
@@ -357,6 +413,11 @@ fn finish_paragraph(parsed: &mut ParsedSubtitles, mut state: ParagraphState) {
         start_ms: state.start_ms,
         end_ms: state.end_ms,
         text,
+        speaker: state.speaker,
+        alignment: state.alignment,
+        ttml_style: state.style_reference,
+        ttml_region: state.region,
+        ..Cue::default()
     });
 }
 

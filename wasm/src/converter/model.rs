@@ -1,10 +1,10 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 pub(crate) const MAX_INPUT_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const MAX_TIMESTAMP_MS: u64 = 36_000_000_000_000_000 - 1;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Cue {
     pub identifier: Option<String>,
     pub start_ms: u64,
@@ -13,6 +13,20 @@ pub(crate) struct Cue {
     /// breaks, and simple HTML-like b/i/u tags; serializers translate or drop
     /// that markup according to the target format's capabilities.
     pub text: String,
+    /// Canonical speaker identity translated across formats that support it.
+    pub speaker: Option<String>,
+    /// Canonical horizontal alignment: start, center, or end.
+    pub alignment: Option<String>,
+    /// Raw WebVTT cue settings preserved for same-format output.
+    pub vtt_settings: Option<String>,
+    pub ass_layer: Option<String>,
+    pub ass_style: Option<String>,
+    pub ass_margin_l: Option<String>,
+    pub ass_margin_r: Option<String>,
+    pub ass_margin_v: Option<String>,
+    pub ass_effect: Option<String>,
+    pub ttml_style: Option<String>,
+    pub ttml_region: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -24,6 +38,21 @@ pub(crate) struct ParsedSubtitles {
     pub cue_settings: usize,
     pub metadata_blocks: usize,
     pub advanced_formatting: usize,
+    pub style_definitions: usize,
+    pub document: DocumentData,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentData {
+    pub format: Option<String>,
+    pub vtt_header: Option<String>,
+    #[serde(default)]
+    pub vtt_metadata_blocks: Vec<String>,
+    pub ass_script_info: Option<String>,
+    pub ass_styles: Option<String>,
+    pub ttml_root_open: Option<String>,
+    pub ttml_head: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -33,6 +62,17 @@ pub struct CueData {
     pub start_ms: u64,
     pub end_ms: u64,
     pub text: String,
+    pub speaker: Option<String>,
+    pub alignment: Option<String>,
+    pub vtt_settings: Option<String>,
+    pub ass_layer: Option<String>,
+    pub ass_style: Option<String>,
+    pub ass_margin_l: Option<String>,
+    pub ass_margin_r: Option<String>,
+    pub ass_margin_v: Option<String>,
+    pub ass_effect: Option<String>,
+    pub ttml_style: Option<String>,
+    pub ttml_region: Option<String>,
 }
 
 impl From<&Cue> for CueData {
@@ -42,6 +82,17 @@ impl From<&Cue> for CueData {
             start_ms: cue.start_ms,
             end_ms: cue.end_ms,
             text: cue.text.clone(),
+            speaker: cue.speaker.clone(),
+            alignment: cue.alignment.clone(),
+            vtt_settings: cue.vtt_settings.clone(),
+            ass_layer: cue.ass_layer.clone(),
+            ass_style: cue.ass_style.clone(),
+            ass_margin_l: cue.ass_margin_l.clone(),
+            ass_margin_r: cue.ass_margin_r.clone(),
+            ass_margin_v: cue.ass_margin_v.clone(),
+            ass_effect: cue.ass_effect.clone(),
+            ttml_style: cue.ttml_style.clone(),
+            ttml_region: cue.ttml_region.clone(),
         }
     }
 }
@@ -53,6 +104,17 @@ impl From<CueData> for Cue {
             start_ms: cue.start_ms,
             end_ms: cue.end_ms,
             text: cue.text,
+            speaker: cue.speaker,
+            alignment: cue.alignment,
+            vtt_settings: cue.vtt_settings,
+            ass_layer: cue.ass_layer,
+            ass_style: cue.ass_style,
+            ass_margin_l: cue.ass_margin_l,
+            ass_margin_r: cue.ass_margin_r,
+            ass_margin_v: cue.ass_margin_v,
+            ass_effect: cue.ass_effect,
+            ttml_style: cue.ttml_style,
+            ttml_region: cue.ttml_region,
         }
     }
 }
@@ -71,6 +133,7 @@ pub struct ConversionSuccess {
     pub warnings: Vec<String>,
     pub dropped_features: Vec<String>,
     pub duration_ms: u64,
+    pub document: DocumentData,
 }
 
 #[derive(Default)]

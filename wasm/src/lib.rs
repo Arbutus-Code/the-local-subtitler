@@ -30,8 +30,8 @@ pub fn convert_subtitles(
 /// Serialize cue-editor data back into a concrete subtitle format. The browser
 /// sends the structured cues originally reported by conversion after timing edits.
 #[wasm_bindgen]
-pub fn serialize_cues(cues_json: &str, output_format: &str) -> String {
-    match converter::serialize_cues_json(cues_json, output_format) {
+pub fn serialize_cues(cues_json: &str, output_format: &str, document_json: Option<String>) -> String {
+    match converter::serialize_cues_with_document_json(cues_json, output_format, document_json.as_deref()) {
         Ok(output) => serde_json::json!({"ok":true,"output":output}).to_string(),
         Err(error) => serde_json::json!({"ok":false,"error":error}).to_string(),
     }
