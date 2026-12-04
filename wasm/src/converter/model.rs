@@ -9,7 +9,52 @@ pub(crate) struct Cue {
     pub identifier: Option<String>,
     pub start_ms: u64,
     pub end_ms: u64,
+    /// Canonical lightweight cue markup. The parsers preserve only text, line
+    /// breaks, and simple HTML-like b/i/u tags; serializers translate or drop
+    /// that markup according to the target format's capabilities.
     pub text: String,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct ParsedSubtitles {
+    pub cues: Vec<Cue>,
+    pub warnings: Vec<String>,
+    pub skipped_blocks: usize,
+    pub positioning_metadata: usize,
+    pub cue_settings: usize,
+    pub metadata_blocks: usize,
+    pub advanced_formatting: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CueData {
+    pub identifier: Option<String>,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+}
+
+impl From<&Cue> for CueData {
+    fn from(cue: &Cue) -> Self {
+        Self {
+            identifier: cue.identifier.clone(),
+            start_ms: cue.start_ms,
+            end_ms: cue.end_ms,
+            text: cue.text.clone(),
+        }
+    }
+}
+
+impl From<CueData> for Cue {
+    fn from(cue: CueData) -> Self {
+        Self {
+            identifier: cue.identifier,
+            start_ms: cue.start_ms,
+            end_ms: cue.end_ms,
+            text: cue.text,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -19,6 +64,7 @@ pub struct ConversionSuccess {
     pub input_format: &'static str,
     pub output_format: &'static str,
     pub output: String,
+    pub cues: Vec<CueData>,
     pub cue_count: usize,
     pub skipped_blocks: usize,
     pub warning_count: usize,
@@ -101,6 +147,70 @@ pub(crate) fn enforce_unique_identifiers(cues: &mut [Cue], warnings: &mut Vec<St
                 dropped,
                 if dropped == 1 { "" } else { "s" }
             ),
+        );
+    }
+}
+
+pub(crate) fn apply_time_shift(cues: &mut Vec<Cue>, warnings: &mut Vec<String>, shift_ms: i64) {
+    if shift_ms == 0 || cues.is_empty() {
+        return;
+    }
+
+    if shift_ms > 0 {
+        let shift = shift_ms as u64;
+        let mut overflowed = 0usize;
+        for cue in cues.iter_mut() {
+            match (cue.start_ms.checked_add(shift), cue.end_ms.checked_add(shift)) {
+                (Some(start), Some(end)) if start <= MAX_TIMESTAMP_MS && end <= MAX_TIMESTAMP_MS => {
+                    cue.start_ms = start;
+                    cue.end_ms = end;
+                }
+                _ => {
+                    overflowed += 1;
+                    cue.start_ms = 0;
+                    cue.end_ms = 0;
+                }
+            }
+        }
+        if overflowed > 0 {
+            cues.retain(|cue| cue.end_ms <= MAX_TIMESTAMP_MS && cue.end_ms > cue.start_ms);
+            push_warning(
+                warnings,
+                format!("{} cue{} could not be shifted forward without exceeding the timestamp limit and were dropped.", overflowed, if overflowed == 1 { "" } else { "s" }),
+            );
+        }
+        return;
+    }
+
+    let shift = shift_ms.unsigned_abs();
+    let original_len = cues.len();
+    let mut clamped = 0usize;
+    for cue in cues.iter_mut() {
+        if cue.end_ms <= shift {
+            cue.start_ms = 0;
+            cue.end_ms = 0;
+        } else {
+            if cue.start_ms < shift {
+                cue.start_ms = 0;
+                clamped += 1;
+            } else {
+                cue.start_ms -= shift;
+            }
+            cue.end_ms -= shift;
+        }
+    }
+    cues.retain(|cue| cue.end_ms > cue.start_ms);
+    let dropped = original_len - cues.len();
+    if dropped > 0 {
+        push_warning(
+            warnings,
+            format!("{} cue{} moved entirely before zero and were dropped.", dropped, if dropped == 1 { "" } else { "s" }),
+        );
+    }
+    if clamped > 0 {
+        push_warning(
+            warnings,
+            format!("{} cue{} crossed zero and start at 00:00:00.000 instead.", clamped, if clamped == 1 { "" } else { "s" }),
         );
     }
 }

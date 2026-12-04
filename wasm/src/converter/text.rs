@@ -323,3 +323,122 @@ fn collapse_blank_lines(text: &str) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+
+pub(crate) fn sanitize_plain_text(text: &str, stats: &mut SanitizeStats) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut index = 0;
+
+    while index < text.len() {
+        let character = text[index..].chars().next().expect("index is within input");
+        match character {
+            '&' => {
+                if let Some((entity_length, decoded)) = decoded_entity(&text[index..]) {
+                    output.push_str(&decoded);
+                    index += entity_length;
+                } else {
+                    output.push('&');
+                    index += character.len_utf8();
+                }
+            }
+            '<' => {
+                let tail = &text[index + 1..];
+                if let Some(relative_end) = tail.find('>') {
+                    let raw_tag = &tail[..relative_end];
+                    match classify_srt_tag(raw_tag) {
+                        SrtTagAction::Preserve(_, _) => {
+                            stats.stripped_tags += 1;
+                        }
+                        SrtTagAction::Newline => {
+                            stats.converted_breaks += 1;
+                            output.push('\n');
+                        }
+                        SrtTagAction::Strip => {
+                            stats.stripped_tags += 1;
+                        }
+                        SrtTagAction::Literal => {
+                            output.push('<');
+                            output.push_str(raw_tag);
+                            output.push('>');
+                        }
+                    }
+                    index += relative_end + 2;
+                } else {
+                    output.push('<');
+                    index += character.len_utf8();
+                }
+            }
+            _ => {
+                output.push(character);
+                index += character.len_utf8();
+            }
+        }
+    }
+
+    collapse_blank_lines(&output)
+}
+
+pub(crate) fn canonical_to_ttml_fragment(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut index = 0;
+    while index < text.len() {
+        let rest = &text[index..];
+        if rest.starts_with("<i>") {
+            output.push_str("<span tts:fontStyle=\"italic\">");
+            index += 3;
+        } else if rest.starts_with("<b>") {
+            output.push_str("<span tts:fontWeight=\"bold\">");
+            index += 3;
+        } else if rest.starts_with("<u>") {
+            output.push_str("<span tts:textDecoration=\"underline\">");
+            index += 3;
+        } else if rest.starts_with("</i>") || rest.starts_with("</b>") || rest.starts_with("</u>") {
+            output.push_str("</span>");
+            index += 4;
+        } else {
+            let character = rest.chars().next().expect("index is within input");
+            if character == '\n' {
+                output.push_str("<br/>");
+            } else {
+                output.push(character);
+            }
+            index += character.len_utf8();
+        }
+    }
+    output
+}
+
+pub(crate) fn canonical_to_ass_text(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut index = 0;
+    while index < text.len() {
+        let rest = &text[index..];
+        if rest.starts_with("<i>") {
+            output.push_str("{\\i1}");
+            index += 3;
+        } else if rest.starts_with("</i>") {
+            output.push_str("{\\i0}");
+            index += 4;
+        } else if rest.starts_with("<b>") {
+            output.push_str("{\\b1}");
+            index += 3;
+        } else if rest.starts_with("</b>") {
+            output.push_str("{\\b0}");
+            index += 4;
+        } else if rest.starts_with("<u>") {
+            output.push_str("{\\u1}");
+            index += 3;
+        } else if rest.starts_with("</u>") {
+            output.push_str("{\\u0}");
+            index += 4;
+        } else {
+            let character = rest.chars().next().expect("index is within input");
+            match character {
+                '\n' => output.push_str("\\N"),
+                '{' | '}' => {}
+                _ => output.push(character),
+            }
+            index += character.len_utf8();
+        }
+    }
+    output
+}
