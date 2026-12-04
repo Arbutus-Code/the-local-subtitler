@@ -17,13 +17,13 @@ There is no backend, upload endpoint, account system, analytics beacon, cookie b
 | Format | Input | Output | Important compatibility notes |
 | --- | --- | --- | --- |
 | SRT | Implemented | Implemented | Numbered cues, comma timestamps, basic `b`/`i`/`u` markup, malformed-cue recovery |
-| WebVTT | Implemented | Implemented | `WEBVTT` parsing, cue identifiers, entity handling, basic `b`/`i`/`u` markup; cue settings and metadata blocks are reported when dropped |
+| WebVTT | Implemented | Implemented | `WEBVTT` parsing, cue identifiers, entity handling, basic `b`/`i`/`u` markup, voice/speaker annotations, cue settings, alignment, and same-format preservation of header metadata plus `NOTE`/`STYLE`/`REGION` blocks |
 | SBV | Implemented | Implemented | YouTube-style comma-separated timing lines; output is plain text, so markup is reported and removed |
-| TTML/DFXP | Implemented | Implemented | Timed `<p>` elements, clock/offset times, `<br/>`, entities, and simple bold/italic/underline spans; complex layout and styling are reported when dropped |
-| ASS | Implemented | Implemented | `Dialogue` events, `Format` field mapping, `\N` breaks, and simple bold/italic/underline override tags |
+| TTML/DFXP | Implemented | Implemented | Timed `<p>` elements, clock/offset times, `<br/>`, entities, simple bold/italic/underline spans, agent/speaker identity, text alignment, and same-format preservation of root/head style and region metadata |
+| ASS | Implemented | Implemented | `Dialogue` events, `Format` field mapping, `\N` breaks, speaker and alignment translation, simple bold/italic/underline override tags, and same-format preservation of script info, style tables, layer/style/margin/effect fields |
 | SSA | Implemented | Implemented | Legacy v4 event shape is accepted and can be generated explicitly |
 
-The converter deliberately reports feature loss instead of pretending subtitle formats are perfectly interchangeable. Cue identifiers are currently preserved only when the target is WebVTT. ASS/SSA output uses centisecond precision, so millisecond timings may be rounded and reported. Advanced positioning, layout, styling, effects, karaoke, and drawing commands are not silently treated as equivalent across formats.
+The converter deliberately reports feature loss instead of pretending subtitle formats are perfectly interchangeable. Cue identifiers are currently preserved only when the target is WebVTT. Speaker identity and horizontal alignment translate among WebVTT, TTML, and ASS/SSA where those formats can represent them. ASS/SSA output uses centisecond precision, so millisecond timings may be rounded and reported. Same-format normalization now carries important document metadata forward, but this is not yet full opaque round-trip fidelity: unknown ASS sections, custom event ordering, complex inline override tags, span-level TTML styling, WebVTT classes/ruby/inline voice spans, and detailed positioning semantics can still be simplified or dropped with a report.
 
 The interface also includes:
 
@@ -34,9 +34,13 @@ The interface also includes:
 - copy/download of the edited source without converting it
 - conservative source cleanup for line endings, trailing whitespace, null bytes, and repeated blank lines
 - malformed-block recovery and warnings for overlaps, ordering, missing cue text, and unbalanced simple markup
-- inspection-only validation mode with a cue timing table
-- individual cue start/end editing with millisecond-precision serialization
+- explicit Convert and Studio workflows for fast conversion versus deeper inspection/editing
+- inspection-only validation mode with a cue timing table in either Convert or Studio
+- Studio cue editing for start/end timestamps, cue text, speaker identity, horizontal alignment, split/merge/insert/duplicate/delete operations, and undo/redo for structural operations
+- a Studio cue timeline with overlapping-lane visualization, drag-to-move, drag-edge resizing, zoom, and keyboard nudging
+- millisecond-precision serialization that preserves supported conversion metadata while editing
 - conservative timing repair for overlapping cues, cue order normalization, and output renumbering
+- reset of source, output, and Studio edits back to the most recently opened or pasted clean source while preserving conversion settings
 
 ## Architecture
 
@@ -51,13 +55,13 @@ Static browser application
 └── Rust conversion core compiled to WebAssembly
     ├── format detection
     ├── SRT, WebVTT, SBV, TTML/DFXP, ASS, and SSA parsers
-    ├── normalized cue model
+    ├── normalized cue and document metadata model
     ├── format-specific serializers
     ├── cue time shifting
     └── malformed-input and feature-loss reporting
 ```
 
-The production WASM artifact is intentionally small for a local parser core: roughly **203 KB uncompressed / 88 KB gzipped** in the current multi-format build.
+The production WASM artifact is intentionally small for a local parser core: roughly **279 KB uncompressed / 121 KB gzipped** in the current multi-format build.
 
 ## Offline PWA behavior
 
