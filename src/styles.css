@@ -1035,15 +1035,19 @@ main { padding-bottom: 44px; }
   display: inline-flex;
   align-items: center;
   border: 1px solid rgb(243 241 230 / 0.18);
+  flex: 0 0 auto;
+  gap: 4px;
+  min-width: 236px;
   border-radius: 999px;
-  padding: 3px;
+  padding: 4px;
   background: rgb(0 0 0 / 0.18);
 }
 .mode-switch button {
-  min-height: 32px;
+  flex: 1;
+  min-height: 36px;
   border: 0;
   border-radius: 999px;
-  padding: 6px 13px;
+  padding: 7px 22px;
   background: transparent;
   color: var(--console-muted);
   font: inherit;

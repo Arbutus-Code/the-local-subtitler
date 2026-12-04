@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { ChangeEvent, DragEvent } from 'react'
+import type { ChangeEvent, ClipboardEvent, DragEvent } from 'react'
 import {
   convertSubtitles,
   detectSubtitleFormat,
@@ -169,6 +169,17 @@ function cloneRows(rows: EditableCueRow[]) {
   return rows.map((row) => ({ ...row }))
 }
 
+function stableSignature(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map((item) => stableSignature(item)).join(',')}]`
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([key, entry]) => `${JSON.stringify(key)}:${stableSignature(entry)}`)
+    return `{${entries.join(',')}}`
+  }
+  return JSON.stringify(value) ?? 'undefined'
+}
+
 function copiedCueMetadata(row: EditableCueRow) {
   const { start: _start, end: _end, text: _text, identifier: _identifier, ...metadata } = row
   return metadata
@@ -216,11 +227,12 @@ function splitCueText(text: string): [string, string] {
   return [compact.slice(0, splitAt).trimEnd(), compact.slice(splitAt).trimStart()]
 }
 
-function CueTimingEditor({ result, targetFormat, inspectOnly, onOutput }: {
+function CueTimingEditor({ result, targetFormat, inspectOnly, onOutput, onDirtyChange }: {
   result: ConversionSuccess
   targetFormat: SubtitleFormat
   inspectOnly: boolean
   onOutput: (output: string) => void
+  onDirtyChange?: (dirty: boolean) => void
 }) {
   const [rows, setRows] = useState(() => rowsFromCues(result.cues))
   const [past, setPast] = useState<EditableCueRow[][]>([])
@@ -230,15 +242,19 @@ function CueTimingEditor({ result, targetFormat, inspectOnly, onOutput }: {
   const [timelineZoom, setTimelineZoom] = useState(1)
   const timelineScaleRef = useRef<HTMLDivElement>(null)
   const timelineDragRef = useRef<TimelineDragState | null>(null)
-  const serializedRef = useRef({ target: targetFormat, signature: JSON.stringify(result.cues) })
+  const serializedRef = useRef({ target: targetFormat, signature: stableSignature(result.cues) })
+  const resultCueSignatureRef = useRef(stableSignature(result.cues))
 
   useEffect(() => {
+    const nextSignature = stableSignature(result.cues)
+    if (resultCueSignatureRef.current === nextSignature) return
+    resultCueSignatureRef.current = nextSignature
     const nextRows = rowsFromCues(result.cues)
     setRows(nextRows)
     setPast([])
     setFuture([])
     setEditError(null)
-    serializedRef.current = { target: targetFormat, signature: JSON.stringify(result.cues) }
+    serializedRef.current = { target: targetFormat, signature: nextSignature }
   }, [result])
 
   useEffect(() => {
@@ -256,7 +272,7 @@ function CueTimingEditor({ result, targetFormat, inspectOnly, onOutput }: {
         setEditError('Every cue must end after it starts.')
         return
       }
-      const signature = JSON.stringify(cues)
+      const signature = stableSignature(cues)
       if (serializedRef.current.signature === signature && serializedRef.current.target === targetFormat) {
         setEditError(null)
         return
@@ -271,6 +287,10 @@ function CueTimingEditor({ result, targetFormat, inspectOnly, onOutput }: {
     }, 180)
     return () => window.clearTimeout(timer)
   }, [rows, result, targetFormat, onOutput])
+
+  useEffect(() => {
+    onDirtyChange?.(stableSignature(rows) !== stableSignature(rowsFromCues(result.cues)))
+  }, [rows, result, onDirtyChange])
 
   function updateRow(index: number, patch: Partial<EditableCueRow>) {
     setRows((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, ...patch } : row))
@@ -460,7 +480,7 @@ function CueTimingEditor({ result, targetFormat, inspectOnly, onOutput }: {
   return (
     <details className="cue-editor" open={inspectOnly}>
       <summary>
-        <span>Studio cue editor</span>
+        <span>Cue timing editor</span>
         <small>{rows.length} cues · structure and timing</small>
       </summary>
       <div className="cue-toolbar">
@@ -573,6 +593,10 @@ export default function App() {
   const [targetTouched, setTargetTouched] = useState(false)
   const [detection, setDetection] = useState<DetectionSuccess | null>(null)
   const [input, setInput] = useState('')
+  const [cleanSlateInput, setCleanSlateInput] = useState<string | null>(null)
+  const [resetVersion, setResetVersion] = useState(0)
+  const [studioEdited, setStudioEdited] = useState(false)
+  const [resetNotice, setResetNotice] = useState(false)
   const [result, setResult] = useState<ConversionSuccess | null>(null)
   const [editedOutput, setEditedOutput] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -681,6 +705,7 @@ export default function App() {
       .then((decoded) => {
         if (cancelled) return
         setInput(decoded.text)
+        setCleanSlateInput(decoded.text)
         setSourceEdited(false)
         setSourceMeta({ name: sourceFile.name, size: decoded.byteLength, encoding: decoded.encoding })
       })
@@ -699,6 +724,8 @@ export default function App() {
     if (!file) return
     setSourceFile(file)
     setSourceMeta(null)
+    setCleanSlateInput(null)
+    setStudioEdited(false)
     setSourceEdited(false)
     setError(null)
   }
@@ -720,6 +747,17 @@ export default function App() {
     setInput(value)
   }
 
+  function handleSourcePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
+    const target = event.currentTarget
+    const replacingWholeDocument = target.selectionStart === 0 && target.selectionEnd === input.length
+    if (!input.trim() || replacingWholeDocument) {
+      window.setTimeout(() => {
+        setCleanSlateInput(target.value)
+        setStudioEdited(false)
+      })
+    }
+  }
+
   function handleSourceChoice(value: SourceFormatChoice) {
     setSourceChoice(value)
     if (!targetTouched && value !== 'auto') {
@@ -730,13 +768,14 @@ export default function App() {
   function handleTargetChoice(value: SubtitleFormat | 'inspect') {
     setTargetTouched(true)
     setTargetFormat(value)
-    if (value === 'inspect') setMode('studio')
   }
 
   function loadSample(format: SubtitleFormat) {
     setSourceFile(null)
     setSourceMeta(null)
     setSourceEdited(false)
+    setStudioEdited(false)
+    setCleanSlateInput(samples[format])
     setInput(samples[format])
     if (sourceChoice !== 'auto') setSourceChoice(format)
     if (!targetTouched) setTargetFormat(format === 'vtt' ? 'srt' : 'vtt')
@@ -746,12 +785,27 @@ export default function App() {
     setSourceFile(null)
     setSourceMeta(null)
     setSourceEdited(false)
+    setStudioEdited(false)
+    setResetNotice(false)
+    setCleanSlateInput(null)
     setInput('')
     setResult(null)
     setEditedOutput('')
     setError(null)
     setDetection(null)
     setShiftAmount('')
+  }
+
+  function resetEdits() {
+    if (cleanSlateInput !== null) {
+      setInput(cleanSlateInput)
+      setSourceEdited(false)
+    }
+    if (result) setEditedOutput(result.output)
+    setStudioEdited(false)
+    setResetVersion((version) => version + 1)
+    setResetNotice(true)
+    window.setTimeout(() => setResetNotice(false), 1600)
   }
 
   async function copyText(text: string, target: 'source' | 'output') {
@@ -811,6 +865,9 @@ export default function App() {
   const targetLabel = inspectOnly ? 'Inspection' : formatLabels[targetFormat]
   const targetExtension = formatExtensions[targetFormat === 'inspect' ? 'vtt' : targetFormat]
   const outputIsEdited = Boolean(result && editedOutput !== result.output)
+  const sourceDiffersFromCleanSlate = cleanSlateInput !== null && input !== cleanSlateInput
+  const canResetEdits = sourceDiffersFromCleanSlate || outputIsEdited || studioEdited
+  const showResetControl = canResetEdits || resetNotice
   const inputPlaceholder = 'Paste SRT, WebVTT, SBV, TTML/DFXP, ASS, or SSA text here…'
   const detectionNeedsVerification = sourceChoice === 'auto'
     && Boolean(input.trim())
@@ -876,6 +933,17 @@ export default function App() {
                 ]}
                 onChange={(value) => loadSample(value as SubtitleFormat)}
               />
+              {showResetControl && (
+                <button
+                  type="button"
+                  className="button ghost"
+                  disabled={!canResetEdits}
+                  title={cleanSlateInput !== null ? 'Restore the last opened or pasted source and discard local edits' : 'Discard output and Studio edits'}
+                  onClick={resetEdits}
+                >
+                  {resetNotice ? 'Edits reset' : 'Reset edits'}
+                </button>
+              )}
               {hasWorkspaceContent && <button type="button" className="button ghost" onClick={clearAll}>Clear</button>}
               <button type="button" className="button primary" onClick={() => fileInputRef.current?.click()}>
                 <Icon name="file" /> Open subtitles
@@ -947,7 +1015,18 @@ export default function App() {
             </div>
           </div>
 
-          {result && mode === 'studio' && <CueTimingEditor result={result} targetFormat={conversionTargetFormat} inspectOnly={inspectOnly || mode === 'studio'} onOutput={setEditedOutput} />}
+          {result && (
+            <div hidden={mode !== 'studio' && !inspectOnly}>
+              <CueTimingEditor
+                key={resetVersion}
+                result={result}
+                targetFormat={conversionTargetFormat}
+                inspectOnly={inspectOnly || mode === 'studio'}
+                onOutput={setEditedOutput}
+                onDirtyChange={setStudioEdited}
+              />
+            </div>
+          )}
 
           <div className="workbench">
             <section className={`pane input-pane ${dragging ? 'is-dragging' : ''}`} aria-labelledby="input-heading">
@@ -992,6 +1071,7 @@ export default function App() {
                 <textarea
                   value={input}
                   onChange={(event) => handleInputChange(event.target.value)}
+                  onPaste={handleSourcePaste}
                   placeholder={inputPlaceholder}
                   spellCheck="false"
                   aria-label="Subtitle source input"
