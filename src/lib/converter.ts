@@ -1,15 +1,41 @@
-import init, { convert_srt_to_vtt, convert_vtt_to_srt, converter_version } from '../wasm/pkg/local_subtitler_wasm.js'
+import init, {
+  convert_subtitles,
+  converter_version,
+  detect_subtitle_format,
+  repair_subtitles,
+  serialize_cues,
+  repair_timing_subtitles,
+} from '../wasm/pkg/local_subtitler_wasm.js'
+
+export type SubtitleFormat = 'srt' | 'vtt' | 'sbv' | 'ttml' | 'ass' | 'ssa'
+export type SourceFormatChoice = 'auto' | SubtitleFormat
+
+export interface CueData {
+  identifier: string | null
+  startMs: number
+  endMs: number
+  text: string
+}
 
 export interface ConversionSuccess {
   ok: true
-  inputFormat: string
-  outputFormat: string
+  inputFormat: SubtitleFormat
+  outputFormat: SubtitleFormat
   output: string
+  cues: CueData[]
   cueCount: number
   skippedBlocks: number
+  warningCount: number
   warnings: string[]
   droppedFeatures: string[]
   durationMs: number
+}
+
+export interface DetectionSuccess {
+  ok: true
+  format: SubtitleFormat | null
+  confidence: 'high' | 'medium' | 'low'
+  reason: string
 }
 
 interface ConversionFailure {
@@ -18,6 +44,7 @@ interface ConversionFailure {
 }
 
 type ConversionPayload = ConversionSuccess | ConversionFailure
+type DetectionPayload = DetectionSuccess | ConversionFailure
 
 let modulePromise: Promise<unknown> | undefined
 
@@ -31,14 +58,50 @@ export async function getConverterVersion() {
   return converter_version()
 }
 
-export type ConversionDirection = 'srt-to-vtt' | 'vtt-to-srt'
-
-export async function convertSubtitles(input: string, direction: ConversionDirection): Promise<ConversionSuccess> {
+export async function convertSubtitles(
+  input: string,
+  inputFormat: SourceFormatChoice,
+  outputFormat: SubtitleFormat,
+  timeShiftMs = 0,
+  filenameHint = '',
+): Promise<ConversionSuccess> {
   await loadConverter()
-  const raw = direction === 'srt-to-vtt' ? convert_srt_to_vtt(input) : convert_vtt_to_srt(input)
+  const raw = convert_subtitles(input, inputFormat, outputFormat, BigInt(timeShiftMs), filenameHint)
   const payload = JSON.parse(raw) as ConversionPayload
   if (!payload.ok) {
     throw new Error(payload.error)
   }
+  return payload
+}
+
+export async function detectSubtitleFormat(input: string, filenameHint = ''): Promise<DetectionSuccess> {
+  await loadConverter()
+  const payload = JSON.parse(detect_subtitle_format(input, filenameHint)) as DetectionPayload
+  if (!payload.ok) {
+    throw new Error(payload.error)
+  }
+  return payload
+}
+
+export async function repairSubtitles(input: string, inputFormat: SourceFormatChoice, filenameHint = ''): Promise<ConversionSuccess> {
+  await loadConverter()
+  const payload = JSON.parse(repair_subtitles(input, inputFormat, filenameHint)) as ConversionPayload
+  if (!payload.ok) {
+    throw new Error(payload.error)
+  }
+  return payload
+}
+
+export async function serializeCueData(cues: CueData[], outputFormat: SubtitleFormat): Promise<string> {
+  await loadConverter()
+  const payload = JSON.parse(serialize_cues(JSON.stringify(cues), outputFormat)) as { ok: true; output: string } | ConversionFailure
+  if (!payload.ok) throw new Error(payload.error)
+  return payload.output
+}
+
+export async function repairTimingSubtitles(input: string, inputFormat: SourceFormatChoice, filenameHint = ''): Promise<ConversionSuccess> {
+  await loadConverter()
+  const payload = JSON.parse(repair_timing_subtitles(input, inputFormat, filenameHint)) as ConversionPayload
+  if (!payload.ok) throw new Error(payload.error)
   return payload
 }
