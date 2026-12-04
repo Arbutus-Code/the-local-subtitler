@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use super::model::{ConversionSuccess, MAX_INPUT_BYTES};
 use super::timestamps::parse_timestamp;
-use super::{convert, convert_vtt_to_srt};
+use super::{convert, convert_subtitles, convert_vtt_to_srt, detect_subtitle_format};
 
 fn convert_ok(input: &str) -> ConversionSuccess {
     let result = convert(input).expect("fixture should convert");
@@ -463,4 +463,168 @@ fn converts_known_good_vtt_fixture() {
     assert_eq!(result.cue_count, 10);
     assert!(!result.output.contains("WEBVTT"));
     assert!(result.output.contains("00:00:30,500"));
+}
+
+
+fn convert_between(input: &str, input_format: &str, output_format: &str) -> ConversionSuccess {
+    convert_subtitles(input, input_format, output_format, 0, "").expect("format fixture should convert")
+}
+
+#[test]
+fn detects_structural_formats_before_filename_hints() {
+    assert_eq!(detect_subtitle_format("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHi\n", "wrong.srt").format, Some("vtt"));
+    assert_eq!(detect_subtitle_format("1\n00:00:01,000 --> 00:00:02,000\nHi\n", "").format, Some("srt"));
+    assert_eq!(detect_subtitle_format("0:00:01.000,0:00:02.000\nHi\n", "").format, Some("sbv"));
+    assert_eq!(detect_subtitle_format("<tt><body><div><p begin=\"1s\" end=\"2s\">Hi</p></div></body></tt>", "").format, Some("ttml"));
+    assert_eq!(detect_subtitle_format("[Script Info]\nTitle: x\n\n[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Hi\n", "").format, Some("ass"));
+}
+
+#[test]
+fn converts_sbv_to_vtt_and_back() {
+    let input = "0:00:01.000,0:00:02.500\nHello <i>there</i>\n\n0:00:04.000,0:00:05.000\nWorld\n";
+    let vtt = convert_between(input, "sbv", "vtt");
+    assert_eq!(vtt.cue_count, 2);
+    assert!(vtt.output.contains("00:00:01.000 --> 00:00:02.500\nHello <i>there</i>"));
+    let sbv = convert_between(input, "sbv", "sbv");
+    assert!(sbv.output.contains("0:00:01.000,0:00:02.500\nHello there"));
+    assert!(sbv.dropped_features.iter().any(|feature| feature.contains("SBV plain text")));
+}
+
+#[test]
+fn recovers_sbv_cues_when_blank_lines_are_missing() {
+    let result = convert_between(
+        "0:00:01.000,0:00:02.000\nOne\n0:00:03.000,0:00:04.000\nTwo\n",
+        "sbv",
+        "srt",
+    );
+    assert_eq!(result.cue_count, 2);
+    assert!(result.output.contains("One"));
+    assert!(result.output.contains("Two"));
+}
+
+#[test]
+fn converts_ttml_to_srt_with_simple_style_and_breaks() {
+    let input = r#"<?xml version="1.0"?><tt xmlns="http://www.w3.org/ns/ttml" xmlns:tts="http://www.w3.org/ns/ttml#styling"><body><div><p begin="00:00:01.000" end="00:00:03.500">Hello <span tts:fontStyle="italic">there</span><br/>World &amp; friends</p><p begin="4s" end="5.5s">Offset times</p></div></body></tt>"#;
+    let result = convert_between(input, "ttml", "srt");
+    assert_eq!(result.cue_count, 2);
+    assert!(result.output.contains("00:00:01,000 --> 00:00:03,500"));
+    assert!(result.output.contains("Hello <i>there</i>\nWorld & friends"));
+    assert!(result.output.contains("00:00:04,000 --> 00:00:05,500"));
+}
+
+#[test]
+fn converts_ttml_referenced_styles_to_ttml_output() {
+    let input = r#"<tt xmlns="http://www.w3.org/ns/ttml" xmlns:tts="http://www.w3.org/ns/ttml#styling"><head><styling><style xml:id="em" tts:fontStyle="italic"/></styling></head><body><div><p begin="1s" end="2s"><span style="em">Hello</span></p></div></body></tt>"#;
+    let result = convert_between(input, "ttml", "ttml");
+    assert_eq!(result.cue_count, 1);
+    assert!(result.output.contains("<span tts:fontStyle=\"italic\">Hello</span>"));
+}
+
+#[test]
+fn converts_ass_to_vtt_preserving_simple_override_markup() {
+    let input = "[Script Info]\nTitle: x\nScriptType: v4.00+\n\n[V4+ Styles]\nStyle: Default,Arial,20,0,0,0,0,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:03.50,Default,,0,0,0,,Hello {\\i1}there{\\i0}\\NWorld\n";
+    let result = convert_between(input, "ass", "vtt");
+    assert_eq!(result.cue_count, 1);
+    assert!(result.output.contains("Hello <i>there</i>\nWorld"));
+    assert!(result.dropped_features.iter().any(|feature| feature.contains("ASS/SSA styling")));
+}
+
+#[test]
+fn converts_vtt_to_ass_and_reports_centisecond_rounding() {
+    let result = convert_between("WEBVTT\n\n00:00:01.005 --> 00:00:02.505\n<b>Hello</b>\n", "vtt", "ass");
+    assert!(result.output.contains("Dialogue: 0,0:00:01.01,0:00:02.51,Default,,0,0,0,,{\\b1}Hello{\\b0}"));
+    assert!(result.dropped_features.iter().any(|feature| feature.contains("centisecond")));
+}
+
+#[test]
+fn converts_vtt_to_ssa_event_shape() {
+    let result = convert_between("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello\n", "vtt", "ssa");
+    assert!(result.output.contains("ScriptType: v4.00\n"));
+    assert!(result.output.contains("Dialogue: Marked=0,0:00:01.00,0:00:02.00"));
+}
+
+#[test]
+fn shifts_cues_later_and_earlier_with_zero_clamping() {
+    let input = "1\n00:00:01,000 --> 00:00:02,500\nHello\n";
+    let later = convert_subtitles(input, "srt", "vtt", 1_250, "").expect("shift later");
+    assert!(later.output.contains("00:00:02.250 --> 00:00:03.750"));
+    let earlier = convert_subtitles(input, "srt", "vtt", -1_500, "").expect("shift earlier");
+    assert!(earlier.output.contains("00:00:00.000 --> 00:00:01.000"));
+    assert!(earlier.warnings.iter().any(|warning| warning.contains("crossed zero")));
+}
+
+#[test]
+fn drops_cues_that_shift_entirely_before_zero() {
+    let input = "1\n00:00:00,500 --> 00:00:01,000\nGone\n\n2\n00:00:03,000 --> 00:00:04,000\nKept\n";
+    let result = convert_subtitles(input, "srt", "vtt", -2_000, "").expect("shift backward");
+    assert_eq!(result.cue_count, 1);
+    assert!(result.output.contains("Kept"));
+    assert!(!result.output.contains("Gone"));
+    assert!(result.warnings.iter().any(|warning| warning.contains("moved entirely before zero")));
+}
+
+
+#[test]
+fn converts_known_good_sbv_fixture() {
+    let result = convert_between(include_str!("../../../fixtures/known-good.sbv"), "sbv", "vtt");
+    assert_eq!(result.cue_count, 5);
+    assert!(result.output.contains("00:00:30.500 --> 00:00:33.000"));
+    assert!(result.output.contains("Then a <i>voice</i> becomes a waveform."));
+}
+
+#[test]
+fn converts_known_good_ttml_fixture() {
+    let result = convert_between(include_str!("../../../fixtures/known-good.ttml"), "ttml", "srt");
+    assert_eq!(result.cue_count, 5);
+    assert!(result.output.contains("00:00:30,500 --> 00:00:33,000"));
+    assert!(result.output.contains("Then a <i>voice</i> becomes a waveform."));
+    assert!(result.output.contains("Timing turns that motion\ninto structured lines."));
+}
+
+#[test]
+fn converts_known_good_ass_fixture() {
+    let result = convert_between(include_str!("../../../fixtures/known-good.ass"), "ass", "vtt");
+    assert_eq!(result.cue_count, 5);
+    assert!(result.output.contains("00:00:30.500 --> 00:00:33.000"));
+    assert!(result.output.contains("Then a <i>voice</i> becomes a waveform."));
+    assert!(result.output.contains("<b>Accessible captions</b> carry the meaning forward."));
+}
+
+
+#[test]
+fn generated_ttml_is_well_formed_xml() {
+    let result = convert_between(include_str!("../../../fixtures/known-good.sbv"), "sbv", "ttml");
+    let mut reader = quick_xml::Reader::from_str(&result.output);
+    loop {
+        match reader.read_event() {
+            Ok(quick_xml::events::Event::Eof) => break,
+            Ok(_) => {}
+            Err(error) => panic!("generated TTML is not well-formed: {error}"),
+        }
+    }
+}
+
+#[test]
+fn malformed_sbv_lines_are_skipped_with_warnings() {
+    let result = convert_between("stray text\n0:00:01.000,0:00:02.000\nValid\n\n0:00:03.000,not-a-time\nBad\n", "sbv", "srt");
+    assert_eq!(result.cue_count, 1);
+    assert!(result.skipped_blocks >= 1);
+    assert!(result.warnings.iter().any(|warning| warning.contains("non-timing")));
+}
+
+#[test]
+fn malformed_ttml_keeps_cues_recovered_before_the_error() {
+    let input = "<tt><body><div><p begin=\"1s\" end=\"2s\">Recovered</p><p begin=\"3s\" end=\"4s\">Broken";
+    let result = convert_between(input, "ttml", "vtt");
+    assert_eq!(result.cue_count, 2);
+    assert!(result.warnings.iter().any(|warning| warning.contains("not closed cleanly") || warning.contains("malformed")));
+}
+
+#[test]
+fn malformed_ass_dialogue_rows_are_skipped() {
+    let input = "[Script Info]\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,bad,0:00:02.00,Default,,0,0,0,,Broken\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Valid\n";
+    let result = convert_between(input, "ass", "srt");
+    assert_eq!(result.cue_count, 1);
+    assert_eq!(result.skipped_blocks, 1);
+    assert!(result.output.contains("Valid"));
 }
