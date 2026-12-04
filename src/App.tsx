@@ -137,61 +137,424 @@ function downloadText(text: string, filename: string, mimeType: string) {
 }
 
 
+interface EditableCueRow extends Omit<CueData, 'startMs' | 'endMs'> {
+  start: string
+  end: string
+}
+
+function rowsFromCues(cues: CueData[]): EditableCueRow[] {
+  return cues.map((cue) => {
+    const { startMs, endMs, ...metadata } = cue
+    return {
+      ...metadata,
+      start: formatCueTime(startMs),
+      end: formatCueTime(endMs),
+    }
+  })
+}
+
+function rowsToCues(rows: EditableCueRow[]): CueData[] | null {
+  const cues: CueData[] = []
+  for (const row of rows) {
+    const startMs = parseCueTime(row.start)
+    const endMs = parseCueTime(row.end)
+    if (startMs === null || endMs === null) return null
+    const { start: _start, end: _end, ...metadata } = row
+    cues.push({ ...metadata, startMs, endMs })
+  }
+  return cues
+}
+
+function cloneRows(rows: EditableCueRow[]) {
+  return rows.map((row) => ({ ...row }))
+}
+
+function copiedCueMetadata(row: EditableCueRow) {
+  const { start: _start, end: _end, text: _text, identifier: _identifier, ...metadata } = row
+  return metadata
+}
+
+interface TimelineDragState {
+  pointerId: number
+  index: number
+  mode: 'move' | 'start' | 'end'
+  startX: number
+  width: number
+  durationMs: number
+  originalRows: EditableCueRow[]
+  originalStartMs: number
+  originalEndMs: number
+  changed: boolean
+}
+
+function assignCueLanes(cues: CueData[]) {
+  const laneEnds: number[] = []
+  const assignments = new Map<number, number>()
+  cues
+    .map((cue, index) => ({ cue, index }))
+    .sort((a, b) => a.cue.startMs - b.cue.startMs)
+    .forEach(({ cue, index }) => {
+      let lane = laneEnds.findIndex((end) => end <= cue.startMs)
+      if (lane === -1) {
+        lane = laneEnds.length
+        laneEnds.push(cue.endMs)
+      } else {
+        laneEnds[lane] = cue.endMs
+      }
+      assignments.set(index, lane)
+    })
+  return { assignments, laneCount: Math.max(1, laneEnds.length) }
+}
+
+function splitCueText(text: string): [string, string] {
+  const compact = text.trim()
+  if (!compact) return ['', '']
+  const middle = Math.floor(compact.length / 2)
+  const before = compact.lastIndexOf(' ', middle)
+  const after = compact.indexOf(' ', middle)
+  const splitAt = before > compact.length * 0.25 ? before : after > 0 ? after : middle
+  return [compact.slice(0, splitAt).trimEnd(), compact.slice(splitAt).trimStart()]
+}
+
 function CueTimingEditor({ result, targetFormat, inspectOnly, onOutput }: {
   result: ConversionSuccess
   targetFormat: SubtitleFormat
   inspectOnly: boolean
   onOutput: (output: string) => void
 }) {
-  const [rows, setRows] = useState(() => result.cues.map((cue) => ({ start: formatCueTime(cue.startMs), end: formatCueTime(cue.endMs) })))
+  const [rows, setRows] = useState(() => rowsFromCues(result.cues))
+  const [past, setPast] = useState<EditableCueRow[][]>([])
+  const [future, setFuture] = useState<EditableCueRow[][]>([])
   const [editError, setEditError] = useState<string | null>(null)
+  const [selectedCueIndex, setSelectedCueIndex] = useState<number | null>(null)
+  const [timelineZoom, setTimelineZoom] = useState(1)
+  const timelineScaleRef = useRef<HTMLDivElement>(null)
+  const timelineDragRef = useRef<TimelineDragState | null>(null)
+  const serializedRef = useRef({ target: targetFormat, signature: JSON.stringify(result.cues) })
 
   useEffect(() => {
-    setRows(result.cues.map((cue) => ({ start: formatCueTime(cue.startMs), end: formatCueTime(cue.endMs) })))
+    const nextRows = rowsFromCues(result.cues)
+    setRows(nextRows)
+    setPast([])
+    setFuture([])
     setEditError(null)
+    serializedRef.current = { target: targetFormat, signature: JSON.stringify(result.cues) }
   }, [result])
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      const starts = rows.map((row) => parseCueTime(row.start))
-      const ends = rows.map((row) => parseCueTime(row.end))
-      if (starts.some((value) => value === null) || ends.some((value) => value === null)) {
+      const cues = rowsToCues(rows)
+      if (!cues) {
         setEditError('Use timestamps like 00:01:03.500.')
         return
       }
-      const nextCues: CueData[] = result.cues.map((cue, index) => ({ ...cue, startMs: starts[index]!, endMs: ends[index]! }))
-      if (nextCues.some((cue) => cue.endMs <= cue.startMs)) {
+      if (cues.length === 0) {
+        setEditError('At least one cue is required before output can be serialized.')
+        return
+      }
+      if (cues.some((cue) => cue.endMs <= cue.startMs)) {
         setEditError('Every cue must end after it starts.')
         return
       }
-      const unchanged = nextCues.every((cue, index) => cue.startMs === result.cues[index].startMs && cue.endMs === result.cues[index].endMs)
-      if (unchanged) {
+      const signature = JSON.stringify(cues)
+      if (serializedRef.current.signature === signature && serializedRef.current.target === targetFormat) {
         setEditError(null)
         return
       }
-      serializeCueData(nextCues, targetFormat)
-        .then((output) => { setEditError(null); onOutput(output) })
+      serializeCueData(cues, targetFormat, result.document)
+        .then((output) => {
+          serializedRef.current = { target: targetFormat, signature }
+          setEditError(null)
+          onOutput(output)
+        })
         .catch((reason) => setEditError(reason instanceof Error ? reason.message : 'The edited cues could not be serialized.'))
     }, 180)
     return () => window.clearTimeout(timer)
   }, [rows, result, targetFormat, onOutput])
 
+  function updateRow(index: number, patch: Partial<EditableCueRow>) {
+    setRows((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, ...patch } : row))
+  }
+
+  function commitRows(next: EditableCueRow[]) {
+    setPast((current) => [...current.slice(-49), cloneRows(rows)])
+    setFuture([])
+    setRows(next)
+  }
+
+  function undo() {
+    const previous = past[past.length - 1]
+    if (!previous) return
+    setFuture((current) => [cloneRows(rows), ...current])
+    setPast((current) => current.slice(0, -1))
+    setRows(cloneRows(previous))
+  }
+
+  function redo() {
+    const next = future[0]
+    if (!next) return
+    setPast((current) => [...current, cloneRows(rows)])
+    setFuture((current) => current.slice(1))
+    setRows(cloneRows(next))
+  }
+
+  function beginTimelineDrag(event: React.PointerEvent<HTMLElement>, index: number, mode: TimelineDragState['mode']) {
+    const cues = rowsToCues(rows)
+    const cue = cues?.[index]
+    const scale = timelineScaleRef.current
+    if (!cue || !scale) return
+    const width = scale.getBoundingClientRect().width
+    if (width <= 0) return
+    event.preventDefault()
+    event.stopPropagation()
+    event.currentTarget.setPointerCapture(event.pointerId)
+    const startMs = Math.min(...cues.map((item) => item.startMs))
+    const endMs = Math.max(...cues.map((item) => item.endMs))
+    timelineDragRef.current = {
+      pointerId: event.pointerId,
+      index,
+      mode,
+      startX: event.clientX,
+      width,
+      durationMs: Math.max(1, endMs - startMs),
+      originalRows: cloneRows(rows),
+      originalStartMs: cue.startMs,
+      originalEndMs: cue.endMs,
+      changed: false,
+    }
+    setSelectedCueIndex(index)
+  }
+
+  function moveTimelineDrag(event: React.PointerEvent<HTMLElement>) {
+    const drag = timelineDragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) return
+    const deltaMs = Math.round(((event.clientX - drag.startX) / drag.width) * drag.durationMs)
+    const duration = drag.originalEndMs - drag.originalStartMs
+    let startMs = drag.originalStartMs
+    let endMs = drag.originalEndMs
+    if (drag.mode === 'move') {
+      startMs = Math.max(0, drag.originalStartMs + deltaMs)
+      endMs = startMs + duration
+    } else if (drag.mode === 'start') {
+      startMs = Math.max(0, Math.min(drag.originalStartMs + deltaMs, drag.originalEndMs - 1))
+    } else {
+      endMs = Math.max(drag.originalStartMs + 1, drag.originalEndMs + deltaMs)
+    }
+    if (startMs === drag.originalStartMs && endMs === drag.originalEndMs) return
+    const nextRows = cloneRows(drag.originalRows)
+    nextRows[drag.index] = {
+      ...nextRows[drag.index],
+      start: formatCueTime(startMs),
+      end: formatCueTime(endMs),
+    }
+    drag.changed = true
+    setRows(nextRows)
+  }
+
+  function endTimelineDrag(event: React.PointerEvent<HTMLElement>) {
+    const drag = timelineDragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) return
+    if (drag.changed) {
+      setPast((current) => [...current.slice(-49), cloneRows(drag.originalRows)])
+      setFuture([])
+    }
+    timelineDragRef.current = null
+  }
+
+  function nudgeTimelineCue(event: React.KeyboardEvent<HTMLElement>, index: number) {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+    const cues = rowsToCues(rows)
+    const cue = cues?.[index]
+    if (!cue) return
+    event.preventDefault()
+    const direction = event.key === 'ArrowLeft' ? -1 : 1
+    const amount = (event.shiftKey ? 1_000 : 100) * direction
+    const duration = cue.endMs - cue.startMs
+    let startMs = cue.startMs
+    let endMs = cue.endMs
+    if (event.altKey) {
+      endMs = Math.max(startMs + 1, endMs + amount)
+    } else {
+      startMs = Math.max(0, startMs + amount)
+      endMs = startMs + duration
+    }
+    commitRows(rows.map((row, rowIndex) => rowIndex === index
+      ? { ...row, start: formatCueTime(startMs), end: formatCueTime(endMs) }
+      : row))
+  }
+
+  function cycleAlignment(index: number) {
+    const order: Array<string | null> = [null, 'start', 'center', 'end']
+    const current = rows[index]?.alignment ?? null
+    const next = order[(order.indexOf(current) + 1) % order.length]
+    commitRows(rows.map((row, rowIndex) => rowIndex === index ? { ...row, alignment: next } : row))
+  }
+
+  function insertAfter(index: number) {
+    const cues = rowsToCues(rows)
+    const reference = cues?.[index]
+    const startMs = reference?.endMs ?? 0
+    const row: EditableCueRow = {
+      identifier: null,
+      start: formatCueTime(startMs),
+      end: formatCueTime(startMs + 2_000),
+      text: '',
+    }
+    commitRows([...rows.slice(0, index + 1), row, ...rows.slice(index + 1)])
+  }
+
+  function duplicateRow(index: number) {
+    const cues = rowsToCues(rows)
+    const reference = cues?.[index]
+    if (!reference) return
+    const duration = reference.endMs - reference.startMs
+    const row: EditableCueRow = {
+      ...copiedCueMetadata(rows[index]),
+      identifier: null,
+      start: formatCueTime(reference.endMs),
+      end: formatCueTime(reference.endMs + duration),
+      text: reference.text,
+    }
+    commitRows([...rows.slice(0, index + 1), row, ...rows.slice(index + 1)])
+  }
+
+  function splitRow(index: number) {
+    const cues = rowsToCues(rows)
+    const reference = cues?.[index]
+    if (!reference || reference.endMs - reference.startMs < 2) {
+      setEditError('This cue is too short to split.')
+      return
+    }
+    const midpoint = reference.startMs + Math.floor((reference.endMs - reference.startMs) / 2)
+    const [firstText, secondText] = splitCueText(reference.text)
+    const sourceRow = rows[index]
+    const inherited = copiedCueMetadata(sourceRow)
+    const first: EditableCueRow = { ...sourceRow, start: formatCueTime(reference.startMs), end: formatCueTime(midpoint), text: firstText }
+    const second: EditableCueRow = { ...inherited, identifier: null, start: formatCueTime(midpoint), end: formatCueTime(reference.endMs), text: secondText }
+    commitRows([...rows.slice(0, index), first, second, ...rows.slice(index + 1)])
+  }
+
+  function mergeWithNext(index: number) {
+    const first = rows[index]
+    const second = rows[index + 1]
+    if (!first || !second) return
+    const merged: EditableCueRow = {
+      identifier: first.identifier,
+      start: first.start,
+      end: second.end,
+      text: [first.text.trimEnd(), second.text.trimStart()].filter(Boolean).join('\n'),
+    }
+    commitRows([...rows.slice(0, index), merged, ...rows.slice(index + 2)])
+  }
+
+  function deleteRow(index: number) {
+    commitRows(rows.filter((_, rowIndex) => rowIndex !== index))
+  }
+
+  const timelineCues = rowsToCues(rows)
+  const timelineStartMs = timelineCues?.length ? Math.min(...timelineCues.map((cue) => cue.startMs)) : 0
+  const timelineEndMs = timelineCues?.length ? Math.max(...timelineCues.map((cue) => cue.endMs)) : 0
+  const timelineDurationMs = Math.max(1, timelineEndMs - timelineStartMs)
+  const laneData = timelineCues?.length ? assignCueLanes(timelineCues) : null
+
   return (
     <details className="cue-editor" open={inspectOnly}>
       <summary>
-        <span>Cue timing editor</span>
-        <small>{result.cueCount} cues · millisecond precision</small>
+        <span>Studio cue editor</span>
+        <small>{rows.length} cues · structure and timing</small>
       </summary>
+      <div className="cue-toolbar">
+        <button type="button" className="button ghost" disabled={past.length === 0} onClick={undo}>Undo</button>
+        <button type="button" className="button ghost" disabled={future.length === 0} onClick={redo}>Redo</button>
+        <span>Structural edits update the output locally.</span>
+      </div>
+      {timelineCues && timelineCues.length > 0 && laneData && (
+        <div className="cue-timeline" aria-label="Cue timeline editor">
+          <div className="timeline-toolbar">
+            <span>Timeline</span>
+            <div className="timeline-zoom" aria-label="Timeline zoom">
+              {[1, 2, 4].map((zoom) => (
+                <button key={zoom} type="button" className={timelineZoom === zoom ? 'is-active' : ''} onClick={() => setTimelineZoom(zoom)}>{zoom}x</button>
+              ))}
+            </div>
+            <small>Drag cues or edges. Arrow keys nudge; Alt+arrows resize; Shift moves faster.</small>
+          </div>
+          <div className="cue-timeline-scroll">
+            <div
+              ref={timelineScaleRef}
+              className="cue-timeline-scale"
+              style={{ width: `${timelineZoom * 100}%`, height: `${laneData.laneCount * 30 + 38}px` }}
+            >
+              <div className="timeline-ruler" aria-hidden="true">
+                <span>{formatCueTime(timelineStartMs)}</span>
+                <span>{formatCueTime(timelineStartMs + Math.round(timelineDurationMs / 2))}</span>
+                <span>{formatCueTime(timelineEndMs)}</span>
+              </div>
+              {timelineCues.map((cue, index) => {
+                const lane = laneData.assignments.get(index) ?? 0
+                const left = ((cue.startMs - timelineStartMs) / timelineDurationMs) * 100
+                const width = Math.max(0.35, ((cue.endMs - cue.startMs) / timelineDurationMs) * 100)
+                return (
+                  <div
+                    key={index}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`Timeline cue ${index + 1}`}
+                    className={`cue-block ${selectedCueIndex === index ? 'is-selected' : ''}`}
+                    style={{ left: `${left}%`, width: `${width}%`, top: `${24 + lane * 30}px` }}
+                    onClick={() => {
+                      setSelectedCueIndex(index)
+                      document.querySelector(`[data-cue-row="${index}"]`)?.scrollIntoView({ block: 'nearest' })
+                    }}
+                    onKeyDown={(event) => nudgeTimelineCue(event, index)}
+                    onPointerDown={(event) => beginTimelineDrag(event, index, 'move')}
+                    onPointerMove={moveTimelineDrag}
+                    onPointerUp={endTimelineDrag}
+                    onPointerCancel={endTimelineDrag}
+                  >
+                    <span className="cue-block-label">{index + 1}</span>
+                    <span
+                      className="cue-block-handle is-start"
+                      aria-hidden="true"
+                      onPointerDown={(event) => beginTimelineDrag(event, index, 'start')}
+                      onPointerMove={moveTimelineDrag}
+                      onPointerUp={endTimelineDrag}
+                      onPointerCancel={endTimelineDrag}
+                    />
+                    <span
+                      className="cue-block-handle is-end"
+                      aria-hidden="true"
+                      onPointerDown={(event) => beginTimelineDrag(event, index, 'end')}
+                      onPointerMove={moveTimelineDrag}
+                      onPointerUp={endTimelineDrag}
+                      onPointerCancel={endTimelineDrag}
+                    />
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        </div>
+      )}
       <div className="cue-table-wrap">
         <table className="cue-table">
-          <thead><tr><th>#</th><th>Start</th><th>End</th><th>Text</th></tr></thead>
+          <thead><tr><th>#</th><th>Start</th><th>End</th><th>Speaker</th><th>Align</th><th>Text</th><th>Actions</th></tr></thead>
           <tbody>
-            {result.cues.map((cue, index) => (
-              <tr key={index}>
+            {rows.map((row, index) => (
+              <tr key={index} data-cue-row={index} className={selectedCueIndex === index ? 'is-selected' : ''} onClick={() => setSelectedCueIndex(index)}>
                 <td>{index + 1}</td>
-                <td><input aria-label={`Cue ${index + 1} start`} value={rows[index]?.start ?? ''} onChange={(event) => setRows((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, start: event.target.value } : row))} /></td>
-                <td><input aria-label={`Cue ${index + 1} end`} value={rows[index]?.end ?? ''} onChange={(event) => setRows((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, end: event.target.value } : row))} /></td>
-                <td>{cue.text.replace(/<\/?[biu]>/g, '')}</td>
+                <td><input aria-label={`Cue ${index + 1} start`} value={row.start} onChange={(event) => updateRow(index, { start: event.target.value })} /></td>
+                <td><input aria-label={`Cue ${index + 1} end`} value={row.end} onChange={(event) => updateRow(index, { end: event.target.value })} /></td>
+                <td><input className="cue-speaker" aria-label={`Cue ${index + 1} speaker`} value={row.speaker ?? ''} onChange={(event) => updateRow(index, { speaker: event.target.value || null })} /></td>
+                <td><button type="button" className="cue-align" aria-label={`Cue ${index + 1} alignment`} onClick={() => cycleAlignment(index)}>{row.alignment ?? 'auto'}</button></td>
+                <td><textarea aria-label={`Cue ${index + 1} text`} rows={2} value={row.text} onChange={(event) => updateRow(index, { text: event.target.value })} /></td>
+                <td className="cue-actions">
+                  <button type="button" onClick={() => splitRow(index)}>Split</button>
+                  <button type="button" disabled={index === rows.length - 1} onClick={() => mergeWithNext(index)}>Merge</button>
+                  <button type="button" onClick={() => insertAfter(index)}>Insert</button>
+                  <button type="button" onClick={() => duplicateRow(index)}>Duplicate</button>
+                  <button type="button" onClick={() => deleteRow(index)}>Delete</button>
+                </td>
               </tr>
             ))}
           </tbody>
@@ -204,6 +567,7 @@ function CueTimingEditor({ result, targetFormat, inspectOnly, onOutput }: {
 
 export default function App() {
   const legalRoute = useLegalRoute()
+  const [mode, setMode] = useState<'convert' | 'studio'>(() => window.localStorage.getItem('subtitle-mode') === 'studio' ? 'studio' : 'convert')
   const [sourceChoice, setSourceChoice] = useState<SourceFormatChoice>('auto')
   const [targetFormat, setTargetFormat] = useState<SubtitleFormat | 'inspect'>('vtt')
   const [targetTouched, setTargetTouched] = useState(false)
@@ -222,6 +586,10 @@ export default function App() {
   const [shiftAmount, setShiftAmount] = useState('')
   const [shiftUnit, setShiftUnit] = useState<TimeShiftUnit>('s')
   const fileInputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    window.localStorage.setItem('subtitle-mode', mode)
+  }, [mode])
 
   const shiftParse = parseNumericTimeShift(shiftAmount, shiftUnit)
   const conversionTargetFormat: SubtitleFormat = targetFormat === 'inspect'
@@ -362,6 +730,7 @@ export default function App() {
   function handleTargetChoice(value: SubtitleFormat | 'inspect') {
     setTargetTouched(true)
     setTargetFormat(value)
+    if (value === 'inspect') setMode('studio')
   }
 
   function loadSample(format: SubtitleFormat) {
@@ -477,7 +846,7 @@ export default function App() {
             <div className="time-grid">
               <span>00:00:01.000</span><span>00:00:04.000</span><span>00:00:08.000</span>
             </div>
-            <p className="signal-caption">fluid audio → structured text -&gt; the structured text you need</p>
+            <p className="signal-caption">preparing the structured text you need</p>
           </div>
         </section>
 
@@ -486,6 +855,10 @@ export default function App() {
             <div>
               <span className="strip-label">conversion path</span>
               <strong>{sourceLabel} <span aria-hidden="true">→</span> {targetLabel}</strong>
+            </div>
+            <div className="mode-switch" role="group" aria-label="Workflow mode">
+              <button type="button" className={mode === 'convert' ? 'is-active' : ''} aria-pressed={mode === 'convert'} onClick={() => setMode('convert')}>Convert</button>
+              <button type="button" className={mode === 'studio' ? 'is-active' : ''} aria-pressed={mode === 'studio'} onClick={() => setMode('studio')}>Studio</button>
             </div>
             <div className="transport" aria-label="File actions">
               <SelectMenu
@@ -573,6 +946,8 @@ export default function App() {
               {!shiftParse.ok && <p className="control-hint is-error">{shiftParse.error}</p>}
             </div>
           </div>
+
+          {result && mode === 'studio' && <CueTimingEditor result={result} targetFormat={conversionTargetFormat} inspectOnly={inspectOnly || mode === 'studio'} onOutput={setEditedOutput} />}
 
           <div className="workbench">
             <section className={`pane input-pane ${dragging ? 'is-dragging' : ''}`} aria-labelledby="input-heading">
@@ -672,8 +1047,6 @@ export default function App() {
               </div>
             </section>
           </div>
-
-          {result && <CueTimingEditor result={result} targetFormat={conversionTargetFormat} inspectOnly={inspectOnly} onOutput={setEditedOutput} />}
 
           <div className="report-row" aria-live="polite">
             <div className="meter">
