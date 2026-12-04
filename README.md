@@ -4,7 +4,7 @@ A private, browser-only subtitle conversion console. It converts **SRT, WebVTT, 
 
 ## Why this exists
 
-Many web subtitle converters either upload files to a server, load advertising/analytics scripts, or hide conversion loss. Local conversion is useful on government workstations, locked-down networks, accessibility work, and unpublished media projects.
+Many web subtitle converters either upload files to a server, load advertising/analytics scripts, or hide conversion loss. Local conversion is useful for offline work, locked-down networks, privacy-conscious workflows, and unpublished media projects.
 
 The Local Subtitler is designed around a stronger claim:
 
