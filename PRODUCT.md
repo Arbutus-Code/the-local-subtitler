@@ -7,7 +7,7 @@ The Local Subtitler is a private, browser-only subtitle converter for people who
 Government employees, contractors, researchers, accessibility workers, media teams, and privacy-conscious users working on locked-down machines. They may have strict browsing policies, intermittent network access, or a need to explain exactly what the software does.
 
 ## Primary job to be done
-Convert a subtitle file or pasted subtitle text locally, inspect the result, understand anything malformed or lost, then copy or download a usable output file. Initial conversion milestone: SRT → VTT. Expansion direction: VTT → SRT and additional formats behind a tested shared cue model.
+Convert a subtitle file or pasted subtitle text locally, inspect the result, understand anything malformed or lost, then copy or download a usable output file. Supported input and output formats are SRT, WebVTT, SBV, TTML/DFXP, ASS, and SSA behind a tested shared cue model. The interface also supports format detection, manual override, cue time shifting, conservative source cleanup, and edited source/output download.
 
 ## Product principles
 - Local by architecture, not by slogan: no upload path, analytics, cookies, accounts, external fonts, or CDN calls.
@@ -24,4 +24,4 @@ Use Impeccable to avoid generic AI-dashboard styling. The intended feel juxtapos
 - React, TypeScript, Vite, and a Rust/WebAssembly conversion core.
 - Apache-2.0.
 - No backend. Conversion must continue after network access is disabled once the page has loaded.
-- The first implementation should be small enough to audit completely, but architected for additional formats.
+- The implementation should remain small enough to audit completely while supporting additional formats through explicit feature-loss reporting.
