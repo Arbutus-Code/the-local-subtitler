@@ -27,6 +27,21 @@ async function chooseMenu(page, buttonName, optionName) {
   await page.getByRole('option', { name: optionName }).click()
 }
 
+const sampleModule = await readFile('src/lib/sample.ts', 'utf8')
+function sampleFixture(name) {
+  const match = sampleModule.match(new RegExp(`export const ${name} = (\`[\\s\\S]*?\`)`))
+  if (!match) throw new Error(`sample fixture missing from src/lib/sample.ts: ${name}`)
+  return Function(`"use strict"; return (${match[1]})`)()
+}
+
+const pasteModifier = process.platform === 'darwin' ? 'Meta' : 'Control'
+async function pasteSource(page, text) {
+  await page.evaluate((value) => navigator.clipboard.writeText(value), text)
+  await page.locator('textarea[aria-label="Subtitle source input"]').click()
+  await page.keyboard.press(`${pasteModifier}+A`)
+  await page.keyboard.press(`${pasteModifier}+V`)
+}
+
 const browser = await chromium.launch({ headless: true })
 try {
   const page = await browser.newPage()
@@ -92,10 +107,8 @@ try {
   if (!serviceWorkerState.cacheKeys.some((path) => path.endsWith('/'))) throw new Error('service worker did not precache the application shell')
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
   const pastedSrt = '1\n00:00:01,000 --> 00:00:02,000\nPasted clean slate\n'
-  await page.evaluate((text) => navigator.clipboard.writeText(text), pastedSrt)
+  await pasteSource(page, pastedSrt)
   const pasteTarget = page.locator('textarea[aria-label="Subtitle source input"]')
-  await pasteTarget.click()
-  await page.keyboard.press(`${process.platform === 'darwin' ? 'Meta' : 'Control'}+V`)
   await page.waitForFunction(() => document.querySelector('textarea[aria-label="VTT output"]')?.value.includes('Pasted clean slate'))
   await pasteTarget.fill(`${pastedSrt} edit`)
   await page.getByRole('button', { name: 'Reset edits' }).click()
@@ -115,7 +128,7 @@ try {
   await page.keyboard.press('Escape')
   await page.waitForFunction(() => !document.querySelector('[role="listbox"]'))
   await chooseMenu(page, 'Target format', 'WebVTT')
-  await chooseMenu(page, 'Load sample', 'SRT sample')
+  await pasteSource(page, sampleFixture('sampleSrt'))
   await page.waitForSelector('textarea[aria-label="VTT output"]')
   const vtt = await page.locator('textarea[aria-label="VTT output"]').inputValue()
   if (!vtt.includes('WEBVTT') || !vtt.includes('00:00:01.000')) throw new Error('SRT to VTT output missing')
@@ -192,12 +205,12 @@ try {
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null)
   await chooseMenu(page, 'Target format', 'SRT')
-  await chooseMenu(page, 'Load sample', 'WebVTT sample')
+  await pasteSource(page, sampleFixture('sampleVtt'))
   await page.waitForSelector('textarea[aria-label="SRT output"]')
   const srt = await page.locator('textarea[aria-label="SRT output"]').inputValue()
   if (!srt.includes('00:00:01,000') || srt.includes('WEBVTT')) throw new Error('offline VTT to SRT output missing')
   await chooseMenu(page, 'Target format', 'ASS')
-  await chooseMenu(page, 'Load sample', 'TTML sample')
+  await pasteSource(page, sampleFixture('sampleTtml'))
   await page.waitForFunction(() => document.querySelector('textarea[aria-label="ASS output"]')?.value.includes('Dialogue: 0,0:00:01.00'))
   const ass = await page.locator('textarea[aria-label="ASS output"]').inputValue()
   if (!ass.includes('[Events]')) throw new Error('offline TTML to ASS output missing')

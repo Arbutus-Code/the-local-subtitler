@@ -790,7 +790,6 @@ main { padding-bottom: 44px; }
   .conversion-controls { grid-template-columns: 1fr; }
   .pane-controls, .input-actions { width: 100%; justify-content: stretch; }
   .input-actions .button { flex: 1 1 30%; }
-  .sample-select-menu { width: 100%; }
 }
 
 /* Custom select controls: one implementation and one visual language across browsers. */
@@ -906,8 +905,6 @@ main { padding-bottom: 44px; }
 }
 .select-check-space { width: 15px; height: 15px; }
 
-.sample-select-menu { width: 158px; }
-.sample-select-menu .select-trigger[data-placeholder="true"] { color: var(--console-text); }
 .shift-unit-menu .select-trigger {
   min-height: 40px;
   border: 0;

@@ -23,7 +23,6 @@ import {
 import { conservativeCleanup, needsCleanup } from './lib/cleanup'
 import { formatCueTime, parseCueTime } from './lib/cueTiming'
 import { isTimeShiftDraft, parseNumericTimeShift, type TimeShiftUnit } from './lib/timeShift'
-import { sampleAss, sampleSbv, sampleSrt, sampleTtml, sampleVtt } from './lib/sample'
 import { SelectMenu } from './components/SelectMenu'
 import { LegalPage, legalPageFromHash, type LegalPageKey } from './legalPages'
 
@@ -49,15 +48,6 @@ const formatOptions: Array<{ value: SubtitleFormat; label: string }> = [
   { value: 'ass', label: 'ASS' },
   { value: 'ssa', label: 'SSA' },
 ]
-
-const samples: Record<SubtitleFormat, string> = {
-  srt: sampleSrt,
-  vtt: sampleVtt,
-  sbv: sampleSbv,
-  ttml: sampleTtml,
-  ass: sampleAss,
-  ssa: sampleAss,
-}
 
 function cueLineCount(result: ConversionSuccess | null) {
   if (!result) return '0'
@@ -615,6 +605,18 @@ export default function App() {
     window.localStorage.setItem('subtitle-mode', mode)
   }, [mode])
 
+  useEffect(() => {
+    function blockUnhandledFileDrop(event: globalThis.DragEvent) {
+      if (event.dataTransfer?.types.includes('Files')) event.preventDefault()
+    }
+    window.addEventListener('dragover', blockUnhandledFileDrop)
+    window.addEventListener('drop', blockUnhandledFileDrop)
+    return () => {
+      window.removeEventListener('dragover', blockUnhandledFileDrop)
+      window.removeEventListener('drop', blockUnhandledFileDrop)
+    }
+  }, [])
+
   const shiftParse = parseNumericTimeShift(shiftAmount, shiftUnit)
   const conversionTargetFormat: SubtitleFormat = targetFormat === 'inspect'
     ? (sourceChoice === 'auto' ? 'vtt' : sourceChoice)
@@ -730,9 +732,22 @@ export default function App() {
     setError(null)
   }
 
-  function handleDrop(event: DragEvent<HTMLLabelElement>) {
+  function handleDragOver(event: DragEvent<HTMLElement>) {
+    if (!event.dataTransfer.types.includes('Files')) return
     event.preventDefault()
+    event.dataTransfer.dropEffect = 'copy'
+    setDragging(true)
+  }
+
+  function handleDragLeave(event: DragEvent<HTMLElement>) {
+    if (event.currentTarget.contains(event.relatedTarget as Node | null)) return
     setDragging(false)
+  }
+
+  function handleDrop(event: DragEvent<HTMLElement>) {
+    setDragging(false)
+    if (!event.dataTransfer.files.length) return
+    event.preventDefault()
     void openFiles(event.dataTransfer.files)
   }
 
@@ -768,17 +783,6 @@ export default function App() {
   function handleTargetChoice(value: SubtitleFormat | 'inspect') {
     setTargetTouched(true)
     setTargetFormat(value)
-  }
-
-  function loadSample(format: SubtitleFormat) {
-    setSourceFile(null)
-    setSourceMeta(null)
-    setSourceEdited(false)
-    setStudioEdited(false)
-    setCleanSlateInput(samples[format])
-    setInput(samples[format])
-    if (sourceChoice !== 'auto') setSourceChoice(format)
-    if (!targetTouched) setTargetFormat(format === 'vtt' ? 'srt' : 'vtt')
   }
 
   function clearAll() {
@@ -903,7 +907,7 @@ export default function App() {
             <div className="time-grid">
               <span>00:00:01.000</span><span>00:00:04.000</span><span>00:00:08.000</span>
             </div>
-            <p className="signal-caption">preparing the structured text you need</p>
+            <p className="signal-caption">convert your subtitles locally</p>
           </div>
         </section>
 
@@ -918,21 +922,6 @@ export default function App() {
               <button type="button" className={mode === 'studio' ? 'is-active' : ''} aria-pressed={mode === 'studio'} onClick={() => setMode('studio')}>Studio</button>
             </div>
             <div className="transport" aria-label="File actions">
-              <SelectMenu
-                ariaLabel="Load sample"
-                menuLabel="Sample subtitle formats"
-                value=""
-                placeholder="Load sample…"
-                className="sample-select-menu"
-                options={[
-                  { value: 'srt', label: 'SRT sample' },
-                  { value: 'vtt', label: 'WebVTT sample' },
-                  { value: 'sbv', label: 'SBV sample' },
-                  { value: 'ttml', label: 'TTML sample' },
-                  { value: 'ass', label: 'ASS sample' },
-                ]}
-                onChange={(value) => loadSample(value as SubtitleFormat)}
-              />
               {showResetControl && (
                 <button
                   type="button"
@@ -946,7 +935,7 @@ export default function App() {
               )}
               {hasWorkspaceContent && <button type="button" className="button ghost" onClick={clearAll}>Clear</button>}
               <button type="button" className="button primary" onClick={() => fileInputRef.current?.click()}>
-                <Icon name="file" /> Open subtitles
+                <Icon name="file" /> Upload subtitles
               </button>
               <input ref={fileInputRef} className="visually-hidden" type="file" accept=".srt,.vtt,.sbv,.ttml,.dfxp,.xml,.ass,.ssa,text/plain" onChange={handleFileInput} />
             </div>
@@ -1029,7 +1018,13 @@ export default function App() {
           )}
 
           <div className="workbench">
-            <section className={`pane input-pane ${dragging ? 'is-dragging' : ''}`} aria-labelledby="input-heading">
+            <section
+              className={`pane input-pane ${dragging ? 'is-dragging' : ''}`}
+              aria-labelledby="input-heading"
+              onDragOver={handleDragOver}
+              onDragLeave={handleDragLeave}
+              onDrop={handleDrop}
+            >
               <div className="pane-head">
                 <div>
                   <h2 id="input-heading">Source signal</h2>
@@ -1062,12 +1057,7 @@ export default function App() {
                   </div>
                 </div>
               </div>
-              <label
-                className="drop-surface"
-                onDragOver={(event) => { event.preventDefault(); setDragging(true) }}
-                onDragLeave={() => setDragging(false)}
-                onDrop={handleDrop}
-              >
+              <label className="drop-surface">
                 <textarea
                   value={input}
                   onChange={(event) => handleInputChange(event.target.value)}
@@ -1121,7 +1111,7 @@ export default function App() {
                   <div className="empty-state">
                     <Icon name="wave" />
                     <strong>No signal yet.</strong>
-                    <p>Open a file, paste cues, or load a sample. Nothing is transmitted.</p>
+                    <p>Upload a file, paste cues, or drop it on the source pane. Nothing is transmitted.</p>
                   </div>
                 )}
               </div>
